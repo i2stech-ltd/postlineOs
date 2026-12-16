@@ -1,0 +1,81 @@
+name: VPS Audit (logs + health)
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"   # every 30 minutes (adjust as needed)
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "GitHub Environment name (holds VPS secrets/vars)"
+        required: true
+        default: "production"
+      log_lines:
+        description: "How many journal lines to fetch"
+        required: true
+        default: "200"
+
+permissions:
+  contents: read
+
+jobs:
+  audit-vps:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: ${{ inputs.environment || 'production' }}
+    steps:
+      - name: Validate required secrets
+        shell: bash
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_PASSWORD: ${{ secrets.VPS_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for v in VPS_HOST VPS_USER VPS_PASSWORD; do
+            if [ -z "${!v:-}" ]; then echo "Missing required secret: $v" >&2; exit 1; fi
+          done
+
+      - name: Collect VPS service/log health
+        id: collect
+        uses: appleboy/ssh-action@v1.2.2
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          password: ${{ secrets.VPS_PASSWORD }}
+          port: ${{ secrets.VPS_PORT || '22' }}
+          script_stop: false
+          command_timeout: 5m
+          script: |
+            set +e
+            LINES="${{ inputs.log_lines || '200' }}"
+            echo "=== timestamp ==="; date -u
+            echo "=== hostname ==="; hostname
+            echo "=== uptime ==="; uptime
+            echo "=== disk ==="; df -h /
+            echo "=== memory ==="; free -m || true
+            echo "=== postline-os.service ==="
+            sudo systemctl --no-pager --full status postline-os.service | sed -n '1,60p'
+            S1=$?
+            echo "=== postline-os-autonomy.timer ==="
+            sudo systemctl --no-pager --full status postline-os-autonomy.timer | sed -n '1,40p'
+            echo "=== postline-os logs ==="
+            sudo journalctl -u postline-os.service -n "$LINES" --no-pager
+            echo "=== autonomy logs ==="
+            sudo journalctl -u postline-os-autonomy.service -n 120 --no-pager || true
+            echo "=== local health ==="
+            curl -fsS http://127.0.0.1:8000/v1/health || true
+            echo
+            echo "=== nginx/caddy hint (if present) ==="
+            sudo systemctl --no-pager --full status caddy 2>/dev/null | sed -n '1,20p' || true
+            sudo systemctl --no-pager --full status nginx 2>/dev/null | sed -n '1,20p' || true
+            exit 0
+
+      - name: External health check (if public origin set)
+        if: ${{ vars.POSTLINE_PUBLIC_ORIGIN != '' }}
+        shell: bash
+        env:
+          ORIGIN: ${{ vars.POSTLINE_PUBLIC_ORIGIN }}
+        run: |
+          set -euo pipefail
+          echo "=== public health ==="
+          curl -fsS "$ORIGIN/v1/health" | python -c "import sys,json; d=json.load(sys.stdin); print(json.dumps(d, indent=2)); raise SystemExit(0 if d.get('status')=='ok' else 1)"

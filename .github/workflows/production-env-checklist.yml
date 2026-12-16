@@ -1,0 +1,88 @@
+name: Production Env Checklist
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Environment name to validate (GitHub Environment)"
+        required: true
+        default: "production"
+
+permissions:
+  contents: read
+
+jobs:
+  checklist:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: ${{ inputs.environment }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate required VPS deploy secrets
+        shell: bash
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_PASSWORD: ${{ secrets.VPS_PASSWORD }}
+        run: |
+          set -euo pipefail
+          missing=0
+          for v in VPS_HOST VPS_USER VPS_PASSWORD; do
+            if [ -z "${!v:-}" ]; then echo "MISSING secret: $v"; missing=1; else echo "OK secret: $v"; fi
+          done
+          exit $missing
+
+      - name: Check optional Cloudflare/DNS bootstrap config
+        shell: bash
+        env:
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CF_API_KEY: ${{ secrets.CF_API_KEY }}
+          CF_EMAIL: ${{ secrets.CF_EMAIL }}
+          CF_ZONE_ID: ${{ secrets.CF_ZONE_ID }}
+          CF_DOMAIN: ${{ vars.CF_DOMAIN }}
+          CF_SOURCE_IP: ${{ vars.CF_SOURCE_IP }}
+          CF_INBOUND_MX: ${{ vars.CF_INBOUND_MX }}
+        run: |
+          set -euo pipefail
+          if [ -n "${CF_API_TOKEN:-}" ]; then
+            echo "OK: CF_API_TOKEN is set (recommended auth)"
+          elif [ -n "${CF_API_KEY:-}" ] && [ -n "${CF_EMAIL:-}" ]; then
+            echo "OK: CF_API_KEY + CF_EMAIL set (global key auth)"
+          else
+            echo "WARN: No Cloudflare auth set (set CF_API_TOKEN or CF_API_KEY+CF_EMAIL) - bootstrap will be manual"
+          fi
+          for v in CF_ZONE_ID CF_DOMAIN CF_SOURCE_IP CF_INBOUND_MX; do
+            if [ -z "${!v:-}" ]; then echo "WARN: missing $v (needed for automated Cloudflare bootstrap)"; else echo "OK: $v"; fi
+          done
+
+      - name: Check optional post-deploy send config
+        shell: bash
+        env:
+          POSTLINE_PUBLIC_ORIGIN: ${{ vars.POSTLINE_PUBLIC_ORIGIN }}
+          POSTLINE_API_KEY: ${{ secrets.POSTLINE_API_KEY }}
+          POST_DEPLOY_SENDER: ${{ vars.POST_DEPLOY_SENDER }}
+          POST_DEPLOY_RECIPIENTS: ${{ vars.POST_DEPLOY_RECIPIENTS }}
+          POST_DEPLOY_SEND_MODE: ${{ vars.POST_DEPLOY_SEND_MODE }}
+        run: |
+          set -euo pipefail
+          for v in POSTLINE_PUBLIC_ORIGIN POST_DEPLOY_SENDER POST_DEPLOY_RECIPIENTS POST_DEPLOY_SEND_MODE; do
+            if [ -z "${!v:-}" ]; then echo "INFO: $v not set"; else echo "OK: $v=${!v}"; fi
+          done
+          if [ -n "${POSTLINE_API_KEY:-}" ]; then echo "OK secret: POSTLINE_API_KEY"; else echo "INFO: POSTLINE_API_KEY not set (needed for smoke send)"; fi
+
+      - name: Print operator checklist
+        shell: bash
+        run: |
+          cat <<'EOF'
+          POSTLINE OS production checklist
+          1. GitHub Environment secrets: VPS_HOST, VPS_USER, VPS_PASSWORD (+ VPS_PORT optional)
+          2. Cloudflare (one): CF_API_TOKEN OR (CF_API_KEY + CF_EMAIL) + CF_ZONE_ID/CF_DOMAIN/CF_SOURCE_IP/CF_INBOUND_MX vars
+          3. Deploy workflow green; check /v1/health
+          4. Run Cloudflare bootstrap (console /#setup or deploy env vars)
+          5. Run generated VPS bootstrap script on VPS (Postfix/OpenDKIM)
+          6. Confirm PTR/FCrDNS, SPF/DKIM/DMARC, outbound TCP/25
+          7. Set SAAS_* live env in /etc/postline-os/postline-os.env; keep SAAS_LIVE_SENDING=false until ready
+          8. Set SAAS_LIVE_SENDING=true only after checks; restart service
+          9. Send small verified/consented Sandbox test, then Live (gated)
+          EOF

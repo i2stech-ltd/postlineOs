@@ -1,0 +1,2 @@
+/deploy-saas.sh text eol=lf
+/tests/test_deploy_saas.sh text eol=lf

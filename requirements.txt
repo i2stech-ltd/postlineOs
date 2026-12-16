@@ -1,7 +1,13 @@
 requests
 python-dotenv
 dnspython
+dkimpy>=1.1.8,<2
 cryptography
 cloudflare
 beautifulsoup4
 lxml
+fastapi>=0.115,<1
+pydantic>=2.7,<3
+uvicorn>=0.30,<1
+stripe>=14,<16
+httpx>=0.28,<1

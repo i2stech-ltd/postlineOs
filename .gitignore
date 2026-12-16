@@ -2,5 +2,10 @@
 # Ignore environment file with secrets
 config.env
 
-# Documentation
-docs/
+# Documentation (allow tracked docs)
+# docs/
+
+/data/saas.sqlite3
+/data/saas.sqlite3-*
+/saas/__pycache__/
+/tests/__pycache__/

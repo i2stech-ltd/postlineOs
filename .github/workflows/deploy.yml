@@ -1,0 +1,141 @@
+name: Deploy (VPS, end-to-end)
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "GitHub Environment name (holds VPS secrets/vars)"
+        required: true
+        default: "production"
+      run_postdeploy_healthcheck:
+        description: "Run health check after deploy"
+        required: true
+        default: "true"
+        type: choice
+        options: ["true", "false"]
+      run_smoke_send:
+        description: "Attempt post-deploy test send (sandbox default; live only when explicitly configured)"
+        required: true
+        default: "false"
+        type: choice
+        options: ["false", "true"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: postline-os-deploy-${{ github.event.inputs.environment || 'production' }}
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  deploy:
+    name: Deploy to VPS
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: ${{ github.event.inputs.environment || 'production' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate required secrets
+        shell: bash
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_PASSWORD: ${{ secrets.VPS_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for v in VPS_HOST VPS_USER VPS_PASSWORD; do
+            if [ -z "${!v:-}" ]; then echo "Missing required secret: $v" >&2; exit 1; fi
+          done
+
+      - name: Upload app bundle to VPS
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          password: ${{ secrets.VPS_PASSWORD }}
+          port: ${{ secrets.VPS_PORT || '22' }}
+          source: "deploy-postline-os.sh,requirements.txt,saas/**,engine/cloudflare_client.py,engine/direct_smtp.py,engine/pilot_dns.py,engine/pilot_receipt.py,engine/smtp_submission.py,scripts/post_deploy_smoke.py"
+          target: "/tmp/postline-os-release-${{ github.sha }}"
+          strip_components: 0
+          overwrite: true
+
+      - name: Install/upgrade POSTLINE OS on VPS
+        uses: appleboy/ssh-action@v1.2.2
+        env:
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CF_API_KEY: ${{ secrets.CF_API_KEY }}
+          CF_EMAIL: ${{ secrets.CF_EMAIL }}
+          CF_ZONE_ID: ${{ secrets.CF_ZONE_ID }}
+          CF_DOMAIN: ${{ vars.CF_DOMAIN }}
+          CF_SOURCE_IP: ${{ vars.CF_SOURCE_IP }}
+          CF_INBOUND_MX: ${{ vars.CF_INBOUND_MX }}
+          CF_SELECTOR: ${{ vars.CF_SELECTOR }}
+          CF_EHLO: ${{ vars.CF_EHLO }}
+          HETZNER_SERVER_ID: ${{ secrets.HETZNER_SERVER_ID }}
+          HETZNER_TOKEN: ${{ secrets.HETZNER_TOKEN }}
+          POSTLINE_PUBLIC_ORIGIN: ${{ vars.POSTLINE_PUBLIC_ORIGIN }}
+          POSTLINE_ADMIN_EMAIL: ${{ secrets.POSTLINE_ADMIN_EMAIL }}
+          POSTLINE_ADMIN_PASSWORD: ${{ secrets.POSTLINE_ADMIN_PASSWORD }}
+          POSTLINE_ADMIN_NAME: ${{ vars.POSTLINE_ADMIN_NAME }}
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          password: ${{ secrets.VPS_PASSWORD }}
+          port: ${{ secrets.VPS_PORT || '22' }}
+          script_stop: true
+          command_timeout: 25m
+          envs: CF_API_TOKEN,CF_API_KEY,CF_EMAIL,CF_ZONE_ID,CF_DOMAIN,CF_SOURCE_IP,CF_INBOUND_MX,CF_SELECTOR,CF_EHLO,HETZNER_SERVER_ID,HETZNER_TOKEN,POSTLINE_PUBLIC_ORIGIN,POSTLINE_ADMIN_EMAIL,POSTLINE_ADMIN_PASSWORD,POSTLINE_ADMIN_NAME
+          script: |
+            set -Eeuo pipefail
+            RELEASE_DIR="/tmp/postline-os-release-${{ github.sha }}"
+            test -d "$RELEASE_DIR"
+            # Pass only selected env vars through sudo (no secrets in command args beyond env names).
+            sudo --preserve-env=CF_API_TOKEN,CF_API_KEY,CF_EMAIL,CF_ZONE_ID,CF_DOMAIN,CF_SOURCE_IP,CF_INBOUND_MX,CF_SELECTOR,CF_EHLO,HETZNER_SERVER_ID,HETZNER_TOKEN,POSTLINE_PUBLIC_ORIGIN,POSTLINE_ADMIN_EMAIL,POSTLINE_ADMIN_PASSWORD,POSTLINE_ADMIN_NAME \
+              bash "$RELEASE_DIR/deploy-postline-os.sh"
+            sudo systemctl --no-pager --full status postline-os.service | sed -n '1,40p'
+            sudo systemctl --no-pager --full status postline-os-autonomy.timer | sed -n '1,30p'
+            echo "=== recent postline-os logs ==="
+            sudo journalctl -u postline-os.service -n 80 --no-pager || true
+            echo "=== recent autonomy logs ==="
+            sudo journalctl -u postline-os-autonomy.service -n 40 --no-pager || true
+            rm -rf "$RELEASE_DIR"
+
+      - name: Post-deploy health check (optional)
+        if: ${{ (github.event.inputs.run_postdeploy_healthcheck || 'true') == 'true' && vars.POSTLINE_PUBLIC_ORIGIN != '' }}
+        shell: bash
+        env:
+          ORIGIN: ${{ vars.POSTLINE_PUBLIC_ORIGIN }}
+        run: |
+          set -euo pipefail
+          curl -fsS "$ORIGIN/v1/health" | python -c "import sys,json; d=json.load(sys.stdin); print(json.dumps(d, indent=2)); raise SystemExit(0 if d.get('status')=='ok' else 1)"
+
+      - name: Post-deploy smoke / optional first test send
+        if: ${{ (github.event.inputs.run_postdeploy_healthcheck || 'true') == 'true' }}
+        env:
+          POSTLINE_ORIGIN: ${{ vars.POSTLINE_PUBLIC_ORIGIN || format('http://{0}:8000', secrets.VPS_HOST) }}
+          POSTLINE_API_KEY: ${{ secrets.POSTLINE_API_KEY }}
+          POST_DEPLOY_SEND: ${{ github.event.inputs.run_smoke_send || 'false' }}
+          POST_DEPLOY_SEND_MODE: ${{ vars.POST_DEPLOY_SEND_MODE || 'sandbox' }}
+          POST_DEPLOY_SENDER: ${{ vars.POST_DEPLOY_SENDER }}
+          POST_DEPLOY_RECIPIENTS: ${{ vars.POST_DEPLOY_RECIPIENTS }}
+          POST_DEPLOY_SUBJECT: ${{ vars.POST_DEPLOY_SUBJECT || 'POSTLINE OS post-deploy test' }}
+          POST_DEPLOY_TEXT: ${{ vars.POST_DEPLOY_TEXT || 'This is a POSTLINE OS post-deploy test message.' }}
+        run: python scripts/post_deploy_smoke.py
+
+      - name: Upload deploy context on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: deploy-failure-context
+          path: |
+            scripts/post_deploy_smoke.py
+            docs/DEPLOY_CICD.md
+            docs/GO_LIVE.md
+          if-no-files-found: ignore

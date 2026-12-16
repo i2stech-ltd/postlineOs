@@ -1,0 +1,43 @@
+name: Post-Deploy Smoke (optional send)
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "GitHub Environment name (holds POSTLINE vars/secrets)"
+        required: true
+        default: "production"
+      send_test:
+        description: "Send a real test message (requires POSTLINE_API_KEY + sender/recipients)"
+        required: true
+        default: "false"
+        type: choice
+        options: ["false", "true"]
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: ${{ inputs.environment }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Run smoke / optional first-send test
+        env:
+          POSTLINE_ORIGIN: ${{ vars.POSTLINE_PUBLIC_ORIGIN }}
+          POSTLINE_API_KEY: ${{ secrets.POSTLINE_API_KEY }}
+          POST_DEPLOY_SEND: ${{ inputs.send_test }}
+          POST_DEPLOY_SEND_MODE: ${{ vars.POST_DEPLOY_SEND_MODE || 'sandbox' }}
+          POST_DEPLOY_SENDER: ${{ vars.POST_DEPLOY_SENDER }}
+          POST_DEPLOY_RECIPIENTS: ${{ vars.POST_DEPLOY_RECIPIENTS }}
+          POST_DEPLOY_SUBJECT: ${{ vars.POST_DEPLOY_SUBJECT || 'POSTLINE OS post-deploy test' }}
+          POST_DEPLOY_TEXT: ${{ vars.POST_DEPLOY_TEXT || 'This is a POSTLINE OS post-deploy test message.' }}
+        run: python scripts/post_deploy_smoke.py

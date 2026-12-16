@@ -1,0 +1,553 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#17252d">
+  <meta name="description" content="POSTLINE OS control plane for secure, sandbox-first email operations.">
+  <title>POSTLINE OS | Control Plane</title>
+  <link rel="icon" href="/assets/saas/logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/saas/dashboard.css">
+  <script src="/assets/saas/dashboard.js" defer></script>
+</head>
+<body>
+  <main id="wait-view" class="wait-view">
+    <div class="wait-panel boot-panel">
+      <div class="boot-top">
+        <div class="brand-lockup" aria-label="POSTLINE OS by @i2sltd.tech"><span class="brand"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32" width="28" height="28" fill="none" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="plg-boot" x1="4" y1="4" x2="28" y2="28" gradientUnits="userSpaceOnUse"><stop stop-color="#d96a4a"/><stop offset="1" stop-color="#8f3f2d"/></linearGradient></defs><rect x="2.5" y="2.5" width="27" height="27" rx="8.5" fill="url(#plg-boot)"/><path d="M9 11.5h8.5a3.5 3.5 0 0 1 0 7H12v3" stroke="#fbf7f0" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 11.5v7" stroke="#fbf7f0" stroke-width="1.8" stroke-linecap="round"/><path d="M20.5 20.5 23 23" stroke="#fbf7f0" stroke-width="1.8" stroke-linecap="round"/></svg></span>POSTLINE OS</span>
+        <span class="brand-byline">by @i2sltd.tech</span></div>
+        <span class="boot-pill">Operator Console</span>
+      </div>
+      <p class="eyebrow">Control plane / Secure session</p>
+      <h1 class="wait-title">Bring your email operations into one workspace.</h1>
+      <p class="boot-copy">Sign in to manage domains, sandbox sends, AI-assisted workflows, and delivery controls from a single audited console.</p>
+      <div class="boot-status-row" aria-live="polite">
+        <span class="boot-dot" aria-hidden="true"></span>
+        <p id="wait-status" class="notice" role="status">Checking your session.</p>
+      </div>
+      <div class="boot-actions">
+        <button id="wait-retry" type="button" class="button secondary" hidden>Retry connection</button>
+      </div>
+      <div class="boot-meta" aria-label="Console capabilities">
+        <span>Sandbox-first / Live gated</span>
+        <span>Audited actions</span>
+        <span>Tenant scoped</span>
+      </div>
+      <noscript><p class="notice is-error">JavaScript is required to sign in and use the console.</p></noscript>
+    </div>
+  </main>
+
+  <main id="auth-view" class="auth-layout" hidden>
+    <aside class="auth-intro" aria-labelledby="auth-intro-title">
+      <div class="brand-lockup" aria-label="POSTLINE OS by @i2sltd.tech"><span class="brand"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32" width="28" height="28" fill="none" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="plg-auth" x1="4" y1="4" x2="28" y2="28" gradientUnits="userSpaceOnUse"><stop stop-color="#d96a4a"/><stop offset="1" stop-color="#8f3f2d"/></linearGradient></defs><rect x="2.5" y="2.5" width="27" height="27" rx="8.5" fill="url(#plg-auth)"/><path d="M9 11.5h8.5a3.5 3.5 0 0 1 0 7H12v3" stroke="#fbf7f0" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 11.5v7" stroke="#fbf7f0" stroke-width="1.8" stroke-linecap="round"/><path d="M20.5 20.5 23 23" stroke="#fbf7f0" stroke-width="1.8" stroke-linecap="round"/></svg></span>POSTLINE OS</span>
+        <span class="brand-byline">by @i2sltd.tech</span></div>
+      <div class="auth-lead">
+        <p class="eyebrow">Transactional email · Control Plane</p>
+        <h2 id="auth-intro-title">Test the send, not the inbox.</h2>
+        <p>Provision an API key, verify domain ownership, and inspect test requests without sending real email.</p>
+      </div>
+      <div class="auth-route" aria-hidden="true"><span>API request</span><i class="route-line"></i><span>Sandbox</span></div>
+    </aside>
+    <section class="auth-workspace" aria-labelledby="auth-title">
+      <div class="auth-panel">
+        <p class="eyebrow">Account access</p>
+        <h1 id="auth-title" tabindex="-1">Sign in</h1>
+        <p id="auth-description">Open your POSTLINE OS workspace.</p>
+        <form id="auth-form" method="post" autocomplete="off">
+          <fieldset id="auth-fields" class="fields" aria-label="Account credentials">
+            <label id="auth-name-row" hidden>Account name<input id="auth-name" name="name" type="text" autocomplete="off" maxlength="80"></label>
+            <label>Email address<input id="auth-email" name="email" type="email" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="254" required></label>
+            <div class="field-with-hint">
+              <label>Password<input id="auth-password" type="password" autocomplete="off" maxlength="128" required></label>
+              <p id="auth-password-hint" class="field-hint" hidden>Use 12–128 characters.</p>
+            </div>
+            <button id="auth-submit" type="submit" class="button primary">Sign in</button>
+          </fieldset>
+        </form>
+        <p id="auth-status" class="notice" role="status"></p>
+        <div class="auth-switch"><span id="auth-prompt">New to POSTLINE OS?</span> <button id="auth-switch" type="button" class="text-button">Create account</button></div>
+      </div>
+    </section>
+  </main>
+
+  <div id="console-view" class="console-layout" hidden>
+    <a class="skip-link" href="#overview">Skip to workspace</a>
+    <aside class="sidebar">
+      <div class="sidebar-brand"><div class="brand-lockup" aria-label="POSTLINE OS by @i2sltd.tech"><span class="brand"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32" width="28" height="28" fill="none" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="plg-side" x1="4" y1="4" x2="28" y2="28" gradientUnits="userSpaceOnUse"><stop stop-color="#d96a4a"/><stop offset="1" stop-color="#8f3f2d"/></linearGradient></defs><rect x="2.5" y="2.5" width="27" height="27" rx="8.5" fill="url(#plg-side)"/><path d="M9 11.5h8.5a3.5 3.5 0 0 1 0 7H12v3" stroke="#fbf7f0" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 11.5v7" stroke="#fbf7f0" stroke-width="1.8" stroke-linecap="round"/><path d="M20.5 20.5 23 23" stroke="#fbf7f0" stroke-width="1.8" stroke-linecap="round"/></svg></span>POSTLINE OS</span>
+        <span class="brand-byline">by @i2sltd.tech</span></div><span class="sidebar-caption eyebrow">Control Plane</span></div>
+      <nav aria-label="Workspace">
+        <p class="nav-label eyebrow" aria-hidden="true">Workspace</p>
+        <a href="#overview" aria-current="location">Overview</a>
+        <a href="#keys">API keys</a>
+        <a href="#domains">Domains</a>
+        <a href="#send">Send test</a>
+        <a href="#history">History</a>
+        <a href="#suppressions">Suppressions</a>
+        <a href="#webhooks">Webhooks</a>
+        <a href="#ai">AI Studio</a>
+        <a href="#workflows">Workflows</a>
+        <a href="#setup">Setup</a>
+        <a href="#timeline">Timeline</a>
+        <a href="#observability">Observability</a>
+      </nav>
+      <div class="sidebar-account">
+        <div class="identity"><strong id="account-name"></strong><span id="account-email"></span></div>
+        <button id="theme-toggle" type="button" class="button sidebar-button" aria-pressed="false">Theme: light</button>
+        <button id="logout" type="button" class="button sidebar-button">Sign out</button>
+      </div>
+    </aside>
+
+    <main class="workspace" aria-label="Postline workspace">
+      <section id="overview" aria-labelledby="overview-title" tabindex="-1">
+        <header class="workspace-header">
+          <div><p class="eyebrow">Workspace / Email Infrastructure</p><h1 id="overview-title">POSTLINE OS control plane</h1><p>Self-hosted email infrastructure: verify domains, configure DNS/DKIM/DMARC/SPF, manage API keys/webhooks, and send safe sandbox or operator-gated live tests.</p></div>
+          <div class="header-actions">
+            <button id="open-setup" type="button" class="button secondary">Open setup</button>
+            <button id="refresh" type="button" class="button secondary">Refresh data</button>
+          </div>
+        </header>
+        <p id="account-status" class="notice" role="status"></p>
+        <div class="quick-start" aria-labelledby="quick-start-title">
+          <div class="quick-start-head">
+            <div><p class="eyebrow">Getting started</p><h2 id="quick-start-title">Go live in 4 safe steps</h2><p class="field-hint">ESP-ready flow: API key → verified domain → DNS/MTA bootstrap → sandbox test, then gated live send.</p></div>
+            <span id="overview-mode-badge" class="badge">Mode: checking…</span>
+          </div>
+          <ol class="quick-steps">
+            <li class="quick-step"><span class="step-num">1</span><div><div class="quick-step-top"><strong>Create API key</strong><span id="qs-key" class="badge">Pending</span></div><p>Use it for Send test, CLI, and API.</p><button type="button" class="text-button" data-goto="keys">Open API keys</button></div></li>
+            <li class="quick-step"><span class="step-num">2</span><div><div class="quick-step-top"><strong>Add & verify domain</strong><span id="qs-domain" class="badge">Pending</span></div><p>Prove ownership before any real sending.</p><button type="button" class="text-button" data-goto="domains">Open domains</button></div></li>
+            <li class="quick-step"><span class="step-num">3</span><div><div class="quick-step-top"><strong>Run setup / bootstrap</strong><span id="qs-setup" class="badge">Pending</span></div><p>DNS/DKIM/PTR/MTA checks and server commands.</p><button type="button" class="text-button" data-goto="setup">Open setup</button></div></li>
+            <li class="quick-step"><span class="step-num">4</span><div><div class="quick-step-top"><strong>Send test</strong><span id="qs-send" class="badge">Pending</span></div><p>Sandbox by default. Switch to Live when ready.</p><button type="button" class="text-button" data-goto="send">Open send test</button></div></li>
+          </ol>
+        </div>
+        <div class="metrics">
+          <div class="metric">
+            <h2>Monthly sandbox quota</h2>
+            <p class="metric-reading"><span id="sandbox-used"></span><span class="metric-limit"> / <span id="sandbox-limit"></span></span></p>
+            <p>Requests used out of your allowance.</p>
+          </div>
+          <div class="metric">
+            <h2>Monthly live quota</h2>
+            <p class="metric-reading"><span id="live-used"></span><span class="metric-limit"> / <span id="live-limit"></span></span></p>
+            <p><span id="live-enabled" class="badge"></span></p>
+          </div>
+          <div class="metric plan">
+            <h2>Subscription</h2>
+            <p><code id="subscription-status" class="badge"></code></p>
+            <div class="button-row">
+              <button id="checkout" type="button" class="button secondary">Open checkout</button>
+              <button id="portal" type="button" class="text-button">Manage billing</button>
+            </div>
+            <p id="billing-status" class="notice" role="status"></p>
+          </div>
+        </div>
+        <div class="section-grid overview-grid">
+          <div class="records">
+            <h3>Readiness / next action</h3>
+            <p id="overview-setup-status" class="notice" role="status"></p>
+            <div id="overview-readiness" class="setup-summary" aria-live="polite"></div>
+          </div>
+          <div class="records">
+            <h3>Recent timeline</h3>
+            <p class="field-hint">Unified view of messages, AI runs, workflows, webhooks, and audit activity.</p>
+            <ul id="overview-timeline" class="record-list timeline-list" aria-label="Recent timeline"></ul>
+          </div>
+        </div>
+        <p class="overview-note">Sandbox is default for safe testing. Live sending is available only when configured and explicitly operator-enabled; all safety gates still apply.</p>
+      </section>
+
+      <section id="keys" class="workspace-section" aria-labelledby="keys-title" tabindex="-1">
+        <header class="section-heading"><p class="eyebrow">01 / Credentials</p><h2 id="keys-title">API keys</h2><p>Keys authenticate API requests for this account. Revoke keys you no longer use.</p></header>
+        <div class="section-grid">
+          <div class="records">
+            <h3>Account keys</h3>
+            <p id="keys-status" class="notice" role="status"></p>
+            <ul id="key-list" class="record-list" aria-label="Account API keys"></ul>
+          </div>
+          <form id="key-form" class="form-panel" method="post" autocomplete="off" aria-labelledby="key-form-title">
+            <h3 id="key-form-title">Provision a key</h3>
+            <fieldset id="key-fields" class="fields" aria-label="New key details">
+              <label>Key name<input id="key-name" name="name" type="text" placeholder="e.g. Local tests" maxlength="80" required></label>
+              <button type="submit" class="button primary">Create API key</button>
+            </fieldset>
+          </form>
+        </div>
+        <p id="key-action-status" class="notice action-notice" role="status"></p>
+        <section id="secret-panel" class="secret-panel" aria-labelledby="secret-title" tabindex="-1" hidden>
+          <div><h3 id="secret-title">Copy your new API key</h3><p>This secret will not be shown again. Store it somewhere safe before dismissing.</p></div>
+          <code id="key-secret" class="secret-value"></code>
+          <div class="button-row"><button id="copy-secret" type="button" class="button primary">Copy API key</button><button id="dismiss-secret" type="button" class="text-button">Dismiss</button></div>
+          <p id="copy-status" class="notice" role="status"></p>
+        </section>
+      </section>
+
+      <section id="domains" class="workspace-section" aria-labelledby="domains-title" tabindex="-1">
+        <header class="section-heading"><p class="eyebrow">02 / DNS ownership</p><h2 id="domains-title">Domains</h2><p>Publish the ownership TXT record, then select Verify on the domain. Verification does not enable live sending. Use your operator’s existing mail setup for the SPF, DKIM, and DMARC values for your domain.</p></header>
+        <div class="section-grid">
+          <div class="records">
+            <h3>Account domains</h3>
+            <p id="domains-status" class="notice" role="status"></p>
+            <ul id="domain-list" class="record-list" aria-label="Account domains"></ul>
+            <p id="domain-action-status" class="notice action-notice" role="status"></p>
+          </div>
+          <div class="domain-panels">
+            <form id="domain-form" class="form-panel" method="post" autocomplete="off" aria-labelledby="domain-form-title">
+              <h3 id="domain-form-title">Add a domain</h3>
+              <fieldset id="domain-fields" class="fields" aria-label="New domain details">
+                <label>Domain name<input id="domain-name" name="domain" type="text" placeholder="mail.example.com" autocapitalize="none" spellcheck="false" maxlength="254" required></label>
+                <button type="submit" class="button primary">Add domain</button>
+              </fieldset>
+            </form>
+            <form id="dns-form" class="form-panel" method="post" autocomplete="off" aria-labelledby="dns-form-title">
+              <h3 id="dns-form-title">Publish ownership TXT</h3>
+              <div class="fields">
+                <label>DNS setup<select id="dns-method" aria-controls="dns-manual-help cloudflare-fields">
+                  <option value="manual">Manual DNS (any provider)</option>
+                  <option value="cloudflare">Cloudflare (optional)</option>
+                </select></label>
+                <p id="dns-manual-help" class="field-hint">Copy the TXT name and value shown for your domain into your DNS provider, then select Verify.</p>
+              </div>
+              <fieldset id="cloudflare-fields" class="fields" aria-label="Cloudflare DNS setup" hidden disabled>
+                <label>Account domain<select id="cloudflare-domain" required></select></label>
+                <label>Zone ID<input id="cloudflare-zone" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" pattern="[A-Fa-f0-9]{32}" maxlength="32" required></label>
+                <label>One-time API token<input id="cloudflare-token" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="256" aria-describedby="cloudflare-help" required></label>
+                <p id="cloudflare-help" class="field-hint">Use a temporary token restricted to this zone with Zone Read and DNS Edit. It is not saved. This adds only the ownership TXT record and leaves other DNS records untouched.</p>
+                <button type="submit" class="button secondary">Publish TXT in Cloudflare</button>
+              </fieldset>
+              <p id="cloudflare-status" class="notice" role="status"></p>
+            </form>
+          </div>
+        </div>
+      </section>
+
+      <section id="send" class="workspace-section" aria-labelledby="send-title" tabindex="-1">
+        <header class="section-heading"><p class="eyebrow">03 / Dispatch</p><h2 id="send-title">Send test</h2><p>Submit a sandbox test (default) or, once configured and explicitly enabled, a gated live test. No bypasses: live sends require verified domain, subscription/eligibility, quota, and operator-enabled live config.</p></header>
+        <div class="section-grid compose-grid">
+          <form id="sandbox-form" class="compose-form" method="post" autocomplete="off" aria-labelledby="compose-title">
+            <h3 id="compose-title">Compose message</h3>
+            <fieldset id="sandbox-fields" class="fields" aria-label="Send message details">
+              <div class="field-with-hint">
+                <label>API key<input id="sandbox-key" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="sandbox-key-hint" required></label>
+                <p id="sandbox-key-hint" class="field-hint">Paste an API key for this account. The field clears when you submit.</p>
+              </div>
+              <label>Mode<select id="send-mode" name="mode">
+                <option value="sandbox" selected>Sandbox (safe test, no real delivery)</option>
+                <option value="live">Live (operator-enabled, gated)</option>
+              </select></label>
+              <div class="address-fields">
+                <label>Sender<input name="sender" type="email" placeholder="sender@example.com" autocapitalize="none" spellcheck="false" maxlength="254" required></label>
+                <label>Recipient<input name="recipient" type="email" placeholder="recipient@example.com" autocapitalize="none" spellcheck="false" maxlength="254" required></label>
+              </div>
+              <label>Subject<input name="subject" type="text" maxlength="200" required></label>
+              <label>Message text<textarea name="text" rows="4" required></textarea></label>
+              <button id="send-submit" type="submit" class="button primary">Send sandbox test</button>
+            </fieldset>
+            <p id="sandbox-status" class="notice" role="status"></p>
+          </form>
+          <aside class="route-note" aria-labelledby="route-title">
+            <p class="eyebrow">Routing mode</p>
+            <h3 id="route-title">Sandbox first / Live gated</h3>
+            <div class="sandbox-route" aria-hidden="true"><span>Request</span><i class="route-line"></i><span id="route-dest">Sandbox</span></div>
+            <p id="route-note-copy">Sandbox is the default and safe. Live mode works only after setup/readiness is complete and live sending is explicitly enabled in server env.</p>
+            <div class="send-readiness">
+              <p class="eyebrow">Live readiness</p>
+              <p id="send-readiness-status" class="notice" role="status">Loading setup status…</p>
+              <button type="button" class="text-button" data-goto="setup">Open setup checklist</button>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <section id="history" class="workspace-section" aria-labelledby="history-title" tabindex="-1">
+        <header class="section-heading"><p class="eyebrow">04 / Message log</p><h2 id="history-title">Message history</h2><p>Review recorded requests and their status. A status alone is not proof of delivery.</p><a id="export-messages" class="button secondary" href="/v1/exports/messages" download>Download CSV</a></header>
+        <p id="history-status" class="notice" role="status"></p>
+        <div id="history-table" class="table-wrap" role="region" aria-label="Message history table" tabindex="0" hidden>
+          <table>
+            <thead><tr><th scope="col">Message</th><th scope="col">Sender</th><th scope="col">Recipient</th><th scope="col">Status</th><th scope="col">Created (local time)</th></tr></thead>
+            <tbody id="history-list"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="suppressions" class="workspace-section" aria-labelledby="suppressions-title" tabindex="-1">
+        <header class="section-heading"><p class="eyebrow">05 / Compliance</p><h2 id="suppressions-title">Suppressions</h2><p>Blocked recipient addresses are kept per workspace and checked before a message is accepted. Removing an address is an explicit action.</p></header>
+        <div class="section-grid">
+          <div class="records">
+            <h3>Suppressed addresses</h3>
+            <p id="suppressions-status" class="notice" role="status"></p>
+            <ul id="suppression-list" class="record-list" aria-label="Suppressed addresses"></ul>
+            <p id="suppression-action-status" class="notice action-notice" role="status"></p>
+          </div>
+          <form id="suppression-form" class="form-panel" method="post" autocomplete="off" aria-labelledby="suppression-form-title">
+            <h3 id="suppression-form-title">Add an address</h3>
+            <fieldset id="suppression-fields" class="fields" aria-label="New suppression">
+              <label>Email address<input id="suppression-email" name="email" type="email" autocapitalize="none" spellcheck="false" maxlength="254" required></label>
+              <button type="submit" class="button primary">Suppress address</button>
+            </fieldset>
+          </form>
+        </div>
+      </section>
+
+      <section id="webhooks" class="workspace-section" aria-labelledby="webhooks-title" tabindex="-1">
+        <header class="section-heading"><p class="eyebrow">06 / Integrations</p><h2 id="webhooks-title">Webhooks</h2><p>Receive signed HTTPS notifications for account events. The shared secret is shown once and used for HMAC-SHA256 verification.</p></header>
+        <div class="section-grid">
+          <div class="records">
+            <h3>Configured endpoints</h3>
+            <p id="webhooks-status" class="notice" role="status"></p>
+            <ul id="webhook-list" class="record-list" aria-label="Configured webhooks"></ul>
+            <p id="webhook-action-status" class="notice action-notice" role="status"></p>
+            <div id="deliveries-table" class="table-wrap compact" role="region" aria-label="Webhook deliveries" tabindex="0" hidden>
+              <table><thead><tr><th scope="col">Event</th><th scope="col">Result</th><th scope="col">Status</th><th scope="col">Created</th></tr></thead><tbody id="deliveries-list"></tbody></table>
+            </div>
+            <p id="deliveries-status" class="notice" role="status"></p>
+          </div>
+          <form id="webhook-form" class="form-panel" method="post" autocomplete="off" aria-labelledby="webhook-form-title">
+            <h3 id="webhook-form-title">Add an endpoint</h3>
+            <fieldset id="webhook-fields" class="fields" aria-label="New webhook">
+              <label>Name<input id="webhook-name" name="name" type="text" maxlength="80" placeholder="e.g. Ops events" required></label>
+              <label>HTTPS endpoint<input id="webhook-url" name="url" type="url" maxlength="500" placeholder="https://hooks.example.com/postline-os" required></label>
+              <fieldset class="event-options" aria-label="Events">
+                <legend>Events</legend>
+                <label><input type="checkbox" name="events" value="message.sandboxed" checked> Sandbox submitted</label>
+                <label><input type="checkbox" name="events" value="message.queued"> Live queued</label>
+                <label><input type="checkbox" name="events" value="message.submitted"> Live submitted</label>
+                <label><input type="checkbox" name="events" value="message.failed"> Delivery failed</label>
+                <label><input type="checkbox" name="events" value="message.blocked"> Delivery blocked</label>
+                <label><input type="checkbox" name="events" value="domain.verified"> Domain verified</label>
+                <label><input type="checkbox" name="events" value="key.created"> API key created</label>
+              </fieldset>
+              <button type="submit" class="button primary">Create webhook</button>
+            </fieldset>
+            <p class="field-hint">Public HTTPS endpoints on port 443 only. Test delivers a signed sample event from this workspace.</p>
+          </form>
+        </div>
+        <section id="webhook-secret-panel" class="secret-panel" aria-labelledby="webhook-secret-title" tabindex="-1" hidden>
+          <div><h3 id="webhook-secret-title">Copy the webhook secret</h3><p>Store this value in your receiving service. It will not be shown again.</p></div>
+          <code id="webhook-secret" class="secret-value"></code>
+          <div class="button-row"><button id="copy-webhook-secret" type="button" class="button primary">Copy secret</button><button id="dismiss-webhook-secret" type="button" class="text-button">Dismiss</button></div>
+          <p id="webhook-copy-status" class="notice" role="status"></p>
+        </section>
+      </section>
+
+      <section id="ai" class="workspace-section" aria-labelledby="ai-title" tabindex="-1">
+        <header class="section-heading"><p class="eyebrow">07 / Intelligence</p><h2 id="ai-title">AI Studio</h2><p>Bounded drafting, preflight, DNS diagnosis, and analytics interpretation. AI never sends mail or changes delivery policy.</p></header>
+        <p id="ai-status" class="notice" role="status"></p>
+        <div class="button-row ai-meta">
+          <span id="ai-provider" class="badge">Provider —</span>
+          <span id="ai-model" class="badge">Model —</span>
+          <span id="ai-remaining" class="badge">Daily budget —</span>
+          <button id="command-open" type="button" class="button secondary">Command palette <kbd>⌘K</kbd></button>
+        </div>
+        <div class="section-grid ai-grid">
+          <div class="records">
+            <h3>Assistant tasks</h3>
+            <p>Choose a task, then review the structured result before using it.</p>
+            <div id="ai-task-list" class="ai-task-list" role="group" aria-label="AI tasks">
+              <button type="button" class="ai-task" data-ai-task="draft" aria-pressed="true"><strong>Draft template</strong><span>Subject, preview, HTML, text, variables</span></button>
+              <button type="button" class="ai-task" data-ai-task="preflight" aria-pressed="false"><strong>Content preflight</strong><span>Find links, alt text, placeholders, stream issues</span></button>
+              <button type="button" class="ai-task" data-ai-task="dns" aria-pressed="false"><strong>DNS diagnosis</strong><span>Explain common record conflicts</span></button>
+              <button type="button" class="ai-task" data-ai-task="analytics" aria-pressed="false"><strong>Ask analytics</strong><span>Turn a question into a bounded query</span></button>
+              <button type="button" class="ai-task" data-ai-task="inbox" aria-pressed="false"><strong>Draft a reply</strong><span>Prepare a human-reviewed response</span></button>
+            </div>
+            <p id="ai-action-status" class="notice action-notice" role="status"></p>
+            <div class="records ai-runs">
+              <h3>Recent AI runs</h3>
+              <p id="ai-runs-status" class="notice" role="status"></p>
+              <ul id="ai-run-list" class="record-list" aria-label="Recent AI runs"></ul>
+            </div>
+          </div>
+          <div class="ai-forms">
+            <form id="ai-draft-form" class="form-panel ai-form" method="post" autocomplete="off" aria-labelledby="ai-draft-title" data-task="draft">
+              <h3 id="ai-draft-title">Draft a template</h3>
+              <fieldset id="ai-draft-fields" class="fields" aria-label="Template draft details">
+                <label>Purpose<select name="purpose"><option value="transactional">Transactional</option><option value="marketing">Marketing</option></select></label>
+                <label>Goal<input name="goal" type="text" maxlength="120" placeholder="e.g. confirm an order" required></label>
+                <label>Audience<input name="audience" type="text" maxlength="120" placeholder="e.g. new customers"></label>
+                <label>Details<textarea name="details" rows="5" maxlength="4000" placeholder="What should the recipient know?"></textarea></label>
+                <label>Brand<input name="brand" type="text" maxlength="500" placeholder="Your company"></label>
+                <label>Tone<select name="tone"><option value="concise">Concise</option><option value="friendly">Friendly</option><option value="formal">Formal</option><option value="technical">Technical</option></select></label>
+                <button type="submit" class="button primary">Draft with AI</button>
+              </fieldset>
+            </form>
+            <form id="ai-preflight-form" class="form-panel ai-form" method="post" autocomplete="off" aria-labelledby="ai-preflight-title" data-task="preflight" hidden>
+              <h3 id="ai-preflight-title">Preflight content</h3>
+              <fieldset id="ai-preflight-fields" class="fields" aria-label="Content preflight details">
+                <label>Stream<select name="stream"><option value="transactional">Transactional</option><option value="marketing">Marketing</option></select></label>
+                <label>Subject<input name="subject" type="text" maxlength="200" placeholder="Your order is confirmed" required></label>
+                <label>Plain text<textarea name="text" rows="5" maxlength="20000" placeholder="Paste the plain-text version"></textarea></label>
+                <label>HTML<textarea name="html" rows="5" maxlength="20000" placeholder="Paste the HTML version"></textarea></label>
+                <label>Variables (optional)<textarea name="variables" rows="2" placeholder="first_name|there|optional"></textarea></label>
+                <p class="field-hint">One variable per line: name|fallback|required. Required variables need a fallback.</p>
+                <button type="submit" class="button primary">Run preflight</button>
+              </fieldset>
+            </form>
+            <form id="ai-dns-form" class="form-panel ai-form" method="post" autocomplete="off" aria-labelledby="ai-dns-title" data-task="dns" hidden>
+              <h3 id="ai-dns-title">Diagnose DNS</h3>
+              <fieldset id="ai-dns-fields" class="fields" aria-label="DNS diagnosis details">
+                <label>Domain<input name="domain" type="text" maxlength="253" placeholder="mail.example.com" required></label>
+                <label>Records (optional)<textarea name="records" rows="6" placeholder="TXT _dmarc.example.com v=DMARC1; p=none"></textarea></label>
+                <p class="field-hint">One record per line: TYPE NAME VALUE. Add “proxied” at the end for a proxied CNAME.</p>
+                <button type="submit" class="button primary">Diagnose records</button>
+              </fieldset>
+            </form>
+            <form id="ai-analytics-form" class="form-panel ai-form" method="post" autocomplete="off" aria-labelledby="ai-analytics-title" data-task="analytics" hidden>
+              <h3 id="ai-analytics-title">Ask analytics</h3>
+              <fieldset id="ai-analytics-fields" class="fields" aria-label="Analytics question">
+                <label>Question<input name="question" type="text" maxlength="400" placeholder="How many human clicks in the last 7 days?" required></label>
+                <button type="submit" class="button primary">Interpret question</button>
+              </fieldset>
+            </form>
+            <form id="ai-inbox-form" class="form-panel ai-form" method="post" autocomplete="off" aria-labelledby="ai-inbox-title" data-task="inbox" hidden>
+              <h3 id="ai-inbox-title">Draft a reply</h3>
+              <fieldset id="ai-inbox-fields" class="fields" aria-label="Reply draft details">
+                <label>Thread<textarea name="thread_text" rows="6" maxlength="8000" placeholder="Paste the conversation you are replying to" required></textarea></label>
+                <label>Intent<input name="intent" type="text" maxlength="200" placeholder="e.g. confirm the delivery date" required></label>
+                <label>Tone<select name="tone"><option value="concise">Concise</option><option value="friendly">Friendly</option><option value="formal">Formal</option><option value="technical">Technical</option></select></label>
+                <button type="submit" class="button primary">Draft reply</button>
+              </fieldset>
+            </form>
+          </div>
+        </div>
+        <p class="field-hint">Every run is logged and requires explicit review. Marking a run reviewed never sends email.</p>
+      </section>
+
+      <section id="timeline" class="workspace-section" aria-labelledby="timeline-title" tabindex="-1">
+        <header class="section-heading">
+          <p class="eyebrow">09 / Unified timeline</p>
+          <h2 id="timeline-title">Timeline</h2>
+          <p>One causal stream across messages, AI runs, workflows, webhooks, and audit actions. Select an item for details.</p>
+        </header>
+        <p id="timeline-status" class="notice" role="status"></p>
+        <div class="records">
+          <ul id="timeline-list" class="record-list timeline-list" aria-label="Unified timeline"></ul>
+        </div>
+      </section>
+
+      <section id="setup" class="workspace-section" aria-labelledby="setup-title" tabindex="-1">
+        <header class="section-heading">
+          <p class="eyebrow">10 / Deployment setup</p>
+          <h2 id="setup-title">Mission control</h2>
+          <p>Guided, safe setup for DNS/MTA/live readiness. Secrets are never shown here; use server env/CLI for credentials.</p>
+        </header>
+        <p id="setup-status" class="notice" role="status"></p>
+        <div class="mission-hero">
+          <div class="mission-score-card">
+            <p class="eyebrow">Readiness</p>
+            <p class="metric-reading"><span id="setup-score">-</span><span class="metric-limit"> / 100</span></p>
+            <p id="setup-next-action" class="mission-next">Loading next action.</p>
+          </div>
+          <div class="mission-graph-wrap">
+            <h3>Mission graph</h3>
+            <ul id="setup-mission" class="mission-graph" aria-label="Setup mission graph"></ul>
+          </div>
+        </div>
+        <div class="section-grid">
+          <div class="records">
+            <h3>Setup status</h3>
+            <div id="setup-summary" class="setup-summary" aria-live="polite"></div>
+            <h3 class="setup-subhead">Missing / next actions</h3>
+            <ul id="setup-missing" class="record-list" aria-label="Missing setup items"></ul>
+          </div>
+          <form id="setup-bootstrap-form" class="form-panel" method="post" autocomplete="off" aria-labelledby="setup-bootstrap-title">
+            <h3 id="setup-bootstrap-title">Cloudflare DNS bootstrap (optional)</h3>
+            <p class="field-hint">Runs the safe control-plane bootstrap: DNS records + DKIM key + ownership proof + VPS script artifact. It does not run VPS commands or open port 25. Credentials are used once and not stored.</p>
+            <fieldset id="setup-bootstrap-fields" class="fields">
+              <label>Domain<input name="domain" type="text" placeholder="mail.example.com" autocapitalize="none" spellcheck="false" required></label>
+              <label>Zone ID<input name="zone_id" type="text" placeholder="Cloudflare zone ID" autocapitalize="none" spellcheck="false" required></label>
+              <label>Cloudflare API token (or leave blank and use key+email)<input name="api_token" type="password" autocomplete="off"></label>
+              <label>Cloudflare API key (global, optional)<input name="api_key" type="password" autocomplete="off"></label>
+              <label>Cloudflare email (for global key)<input name="email" type="email" autocomplete="off"></label>
+              <label>VPS public IP<input name="source_ip" type="text" placeholder="203.0.113.10" required></label>
+              <label>Inbound MX host<input name="inbound_mx" type="text" placeholder="mx.example.net" required></label>
+              <label>DKIM selector<input name="selector" type="text" value="postline"></label>
+              <label>HELO/EHLO host<input name="ehlo" type="text" placeholder="mta.mail.example.com"></label>
+              <label>Hetzner server ID (optional PTR)<input name="hetzner_server_id" type="text"></label>
+              <label>Hetzner API token (optional PTR)<input name="hetzner_token" type="password" autocomplete="off"></label>
+              <label class="check-row"><input name="confirm" type="checkbox" required> I understand this will create/update DNS records for this domain.</label>
+              <button type="submit" class="button primary">Run bootstrap</button>
+            </fieldset>
+            <p id="setup-bootstrap-status" class="notice" role="status"></p>
+            <pre id="setup-bootstrap-result" class="code-block" aria-label="Bootstrap result"></pre>
+          </form>
+        </div>
+        <div class="records setup-commands">
+          <h3>Terminal commands</h3>
+          <p class="field-hint">Run these on the server or from an operator machine with API access.</p>
+          <pre id="setup-commands" class="code-block" aria-label="Setup commands"></pre>
+        </div>
+      </section>
+
+      <section id="workflows" class="workspace-section" aria-labelledby="workflows-title" tabindex="-1">
+        <header class="section-heading"><p class="eyebrow">08 / Automation</p><h2 id="workflows-title">Workflows</h2><p>Autonomous, scheduled, audited actions. Safe actions only (no live send/bypass).</p></header>
+        <p id="workflows-status" class="notice" role="status"></p>
+        <div class="section-grid">
+          <div class="records">
+            <h3>Saved workflows</h3>
+            <ul id="workflow-list" class="record-list" aria-label="Workflows"></ul>
+          </div>
+          <form id="workflow-form" class="form-panel" method="post" autocomplete="off" aria-labelledby="workflow-form-title">
+            <h3 id="workflow-form-title">Create workflow</h3>
+            <fieldset id="workflow-fields" class="fields">
+              <label>Name<input name="name" type="text" maxlength="120" placeholder="Daily summary" required></label>
+              <label>Action<select name="action"><option value="analytics.summary">Analytics summary</option><option value="ai.draft">AI draft</option><option value="ai.preflight">AI preflight</option><option value="ai.dns">AI DNS diagnosis</option></select></label>
+              <label>Schedule seconds<input name="schedule_seconds" type="number" min="0" max="2592000" value="3600"></label>
+              <label><input name="enabled" type="checkbox" checked> Enabled</label>
+              <button type="submit" class="button primary">Create workflow</button>
+            </fieldset>
+          </form>
+        </div>
+        <p id="workflow-action-status" class="notice action-notice" role="status"></p>
+        <div class="records workflow-runs">
+          <h3>Recent runs</h3>
+          <ul id="workflow-run-list" class="record-list" aria-label="Workflow runs"></ul>
+        </div>
+      </section>
+
+      <section id="observability" class="workspace-section" aria-labelledby="observability-title" tabindex="-1">
+        <header class="section-heading"><p class="eyebrow">08 / Operations</p><h2 id="observability-title">Observability &amp; audit</h2><p>Workspace counters, service checks, and a bounded record of account actions.</p></header>
+        <p id="health-status" class="notice" role="status"></p>
+        <div class="metrics operational-metrics">
+          <div class="metric"><h2>Total messages</h2><p class="metric-reading"><span id="stat-total">—</span></p><p>Requests recorded for this workspace.</p></div>
+          <div class="metric"><h2>Non-sandbox / 24h</h2><p class="metric-reading"><span id="stat-sent">—</span></p><p>Queued or submitted requests only.</p></div>
+          <div class="metric"><h2>Verified domains</h2><p class="metric-reading"><span id="stat-domains">—</span></p><p>Domains with verified ownership.</p></div>
+          <div class="metric"><h2>Suppressed</h2><p class="metric-reading"><span id="stat-suppressed">—</span></p><p>Addresses blocked for this workspace.</p></div>
+        </div>
+        <div class="button-row health-row">
+          <span class="badge">API <span id="health-version">—</span></span>
+          <span id="health-database" class="badge">Database —</span>
+          <span id="health-billing" class="badge">Billing —</span>
+          <span id="health-live" class="badge">Live pipeline —</span>
+          <span id="health-ai" class="badge">AI —</span>
+        </div>
+        <div class="records audit-records">
+          <h3>Recent account activity</h3>
+          <p id="audit-status" class="notice" role="status"></p>
+          <div class="table-wrap" role="region" aria-label="Audit log" tabindex="0">
+            <table><thead><tr><th scope="col">When</th><th scope="col">Actor</th><th scope="col">Action</th><th scope="col">Resource</th></tr></thead><tbody id="audit-list"></tbody></table>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <aside id="inspector" class="inspector" role="dialog" aria-labelledby="inspector-title" aria-modal="false" hidden>
+      <header class="inspector-head">
+        <div><p class="eyebrow">Assistant result</p><h2 id="inspector-title"></h2></div>
+        <button id="inspector-close" type="button" class="button secondary">Close</button>
+      </header>
+      <div id="inspector-body" class="inspector-body" tabindex="-1"></div>
+    </aside>
+
+    <div id="command-palette" class="command-overlay" hidden>
+      <section class="command-panel" role="dialog" aria-modal="true" aria-labelledby="command-title">
+        <h2 id="command-title" class="sr-only">Command palette</h2>
+        <label class="sr-only" for="command-input">Search commands</label>
+        <input id="command-input" type="search" placeholder="Go to a section or run an AI task…" autocomplete="off" spellcheck="false" maxlength="120">
+        <p id="command-status" class="notice" role="status"></p>
+        <ul id="command-list" class="command-list" role="listbox" aria-label="Commands"></ul>
+        <p class="field-hint">Enter to run · ↑ ↓ to choose · Esc to close</p>
+      </section>
+    </div>
+
+    <div id="toasts" class="toasts" aria-live="polite" aria-atomic="true"></div>
+  </div>
+</body>
+</html>
