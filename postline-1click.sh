@@ -202,3 +202,25 @@ info "Setup:   $ORIGIN/#setup"
 info "Send:    $ORIGIN/#send"
 info "Messages:$ORIGIN/#messages"
 info "API key (save this): $API_KEY"
+
+cat <<NEXT
+
+========== NEXT ACTIONS (after successful deploy) ==========
+1) Open Admin UI:         $ORIGIN/
+2) Login:                 $POSTLINE_ADMIN_EMAIL
+3) Check setup/readiness: $ORIGIN/#setup
+4) Verify domain/DNS:     $ORIGIN/#domains  (must show verified)
+5) Confirm API key:       $ORIGIN/#keys      (save key shown above)
+6) Send test from UI:     $ORIGIN/#send      (sandbox first, then live)
+7) Check delivery/logs:   $ORIGIN/#messages
+8) If LIVE fails, fix VPS/provider prerequisites:
+   - Outbound port 25 open
+   - PTR/rDNS set for VPS IP -> ${LIVE_EHLO:-mta.yourdomain} 
+   - Domain DKIM/SPF/DMARC/MX propagated
+   - IP not blacklisted: https://multi.rodev.com/blacklist-check?ip=${CF_SOURCE_IP:-YOUR_VPS_IP}
+9) Re-test LIVE from terminal:
+   source /opt/postline-os/app/.venv/bin/activate
+   python -m saas.cli --origin $ORIGIN --key '$API_KEY' send --sender '${LIVE_SENDER:-postmaster@yourdomain}' --recipient '${LIVE_RECIPIENT:-you@example.com}' --subject 'POSTLINE OS LIVE Test' --text 'Live test' --mode live --idempotency-key \$(uuidgen)
+============================================================
+NEXT
+
