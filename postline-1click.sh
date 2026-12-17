@@ -25,7 +25,7 @@ ENV_FILE=/etc/postline-os/postline-os.env
 info '=== POSTLINE OS 1-Click Setup + Live Test ==='
 echo
 info 'Step 1/6: Deployment settings'
-POSTLINE_PUBLIC_ORIGIN="${POSTLINE_PUBLIC_ORIGIN:-$(ask "Public origin (e.g. https://mail.example.com or http://IP:8000)" "http://$(hostname -I 2>/dev/null | awk '{print $1}'):8000")}"
+POSTLINE_PUBLIC_ORIGIN="${POSTLINE_PUBLIC_ORIGIN:-$(ask "Public origin (e.g. https://mail.YOUR_DOMAIN or http://YOUR_VPS_IP:8000)" "http://$(hostname -I 2>/dev/null | awk '{print $1}'):8000")}"
 POSTLINE_ADMIN_EMAIL="${POSTLINE_ADMIN_EMAIL:-$(ask "Admin email" "")}" 
 POSTLINE_ADMIN_NAME="${POSTLINE_ADMIN_NAME:-$(ask "Admin name" "Operator")}" 
 if [[ -z "${POSTLINE_ADMIN_PASSWORD:-}" ]]; then POSTLINE_ADMIN_PASSWORD="$(ask "Admin password (hidden)" "" yes)"; fi
@@ -34,7 +34,7 @@ echo
 info 'Step 2/6: Cloudflare DNS bootstrap (recommended - automates DNS/DKIM/MX)'
 DO_CF="$(ask "Configure Cloudflare DNS bootstrap now? (yes/no)" "yes")"
 if [[ "$DO_CF" == "yes" ]]; then
-  CF_DOMAIN="${CF_DOMAIN:-$(ask "Sending domain (e.g. mail.example.com)" "")}"
+  CF_DOMAIN="${CF_DOMAIN:-$(ask "Sending domain (e.g. mail.YOUR_DOMAIN)" "")}"
   CF_SOURCE_IP="${CF_SOURCE_IP:-$(ask "VPS public IP" "$(curl -fsS https://ifconfig.me 2>/dev/null || hostname -I 2>/dev/null | awk '{print $1}')")}" 
   CF_INBOUND_MX="${CF_INBOUND_MX:-$(ask "Inbound MX hostname" "$CF_DOMAIN")}" 
   CF_ZONE_ID="${CF_ZONE_ID:-$(ask "Cloudflare Zone ID" "")}" 
@@ -86,7 +86,7 @@ info "API key created for testing: ${API_KEY:0:12}...${API_KEY: -4}"
 echo
 info 'Step 5/6: Sandbox deliverability test (safe)'
 TEST_RECIPIENT="$(ask "Test recipient email (your real inbox)" "")"
-TEST_SENDER="${TEST_SENDER:-test@${CF_DOMAIN:-example.test}}"
+TEST_SENDER="${TEST_SENDER:-test@${CF_DOMAIN:-YOUR_DOMAIN}}"
 if [[ -n "$TEST_RECIPIENT" ]]; then
   curl -fsS -X POST "$ORIGIN/v1/messages" \
     -H "Authorization: Bearer $API_KEY" \
@@ -101,13 +101,13 @@ info 'Step 6/6: Live deliverability test (REAL email)'
 LIVE_OK="$(ask "Attempt LIVE send now? Requires verified domain, port 25 open, PTR recommended, IP not blacklisted (yes/no)" "no")"
 if [[ "$LIVE_OK" == "yes" ]]; then
   LIVE_LIMIT="${SAAS_LIVE_MONTHLY_LIMIT:-$(ask "Set live monthly limit (e.g. 100)" "100")}"
-  LIVE_SENDER_DEFAULT="postmaster@${CF_DOMAIN:-example.com}"
+  LIVE_SENDER_DEFAULT="postmaster@${CF_DOMAIN:-YOUR_DOMAIN}}"
   LIVE_SENDER="$(ask "Live sender (must be on verified domain)" "$LIVE_SENDER_DEFAULT")"
   LIVE_RECIPIENT="$(ask "Live recipient (your real inbox)" "$TEST_RECIPIENT")"
   LIVE_SELECTOR="${CF_SELECTOR:-postline}"
-  LIVE_EHLO="${CF_EHLO:-mta.${CF_DOMAIN:-example.com}}"
+  LIVE_EHLO="${CF_EHLO:-mta.${CF_DOMAIN:-YOUR_DOMAIN}}"
   LIVE_SOURCE_IP="${CF_SOURCE_IP:-$(curl -fsS https://ifconfig.me 2>/dev/null || hostname -I 2>/dev/null | awk '{print $1}')}"
-  DKIM_KEY_FILE="/var/lib/postline-os/dkim/bootstrap/${CF_DOMAIN:-example.com}/${LIVE_SELECTOR}.pem"
+  DKIM_KEY_FILE="/var/lib/postline-os/dkim/bootstrap/${CF_DOMAIN:-YOUR_DOMAIN}/${LIVE_SELECTOR}.pem"
 
   # Ensure DKIM key exists for direct pilot
   if [[ -n "${CF_DOMAIN:-}" ]]; then
@@ -215,12 +215,12 @@ cat <<NEXT
 7) Check delivery/logs:   $ORIGIN/#messages
 8) If LIVE fails, fix VPS/provider prerequisites:
    - Outbound port 25 open
-   - PTR/rDNS set for VPS IP -> ${LIVE_EHLO:-mta.yourdomain} 
+   - PTR/rDNS set for VPS IP -> ${LIVE_EHLO:-mta.YOUR_DOMAIN} 
    - Domain DKIM/SPF/DMARC/MX propagated
    - IP not blacklisted: https://multi.rodev.com/blacklist-check?ip=${CF_SOURCE_IP:-YOUR_VPS_IP}
 9) Re-test LIVE from terminal:
    source /opt/postline-os/app/.venv/bin/activate
-   python -m saas.cli --origin $ORIGIN --key '$API_KEY' send --sender '${LIVE_SENDER:-postmaster@yourdomain}' --recipient '${LIVE_RECIPIENT:-you@example.com}' --subject 'POSTLINE OS LIVE Test' --text 'Live test' --mode live --idempotency-key \$(uuidgen)
+   python -m saas.cli --origin $ORIGIN --key '$API_KEY' send --sender '${LIVE_SENDER:-postmaster@YOUR_DOMAIN}' --recipient '${LIVE_RECIPIENT:-you@YOUR_REAL_EMAIL}' --subject 'POSTLINE OS LIVE Test' --text 'Live test' --mode live --idempotency-key \$(uuidgen)
 ============================================================
 NEXT
 
