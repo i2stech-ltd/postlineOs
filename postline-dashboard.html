@@ -1,0 +1,1036 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>POSTLINE OS - Operations Dashboard</title>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --rust: #9b391f;
+      --rust-light: #a8472f;
+      --teal: #0d9488;
+      --copper: #b45f06;
+      --cream: #f4f0e8;
+      --dark: #1e293b;
+      --muted: #64748b;
+      --background: #0f172a;
+      --card: #1e293b;
+      --border: #334155;
+      --success: #10b981;
+      --warning: #f59e0b;
+      --error: #ef4444;
+    }
+    
+    * {
+      box-sizing: border-box;
+    }
+    
+    body {
+      font-family: 'Inter', sans-serif;
+      background: var(--background);
+      color: var(--cream);
+      margin: 0;
+      padding: 0;
+      min-height: 100vh;
+    }
+    
+    .header {
+      background: linear-gradient(135deg, var(--rust), var(--copper));
+      color: white;
+      padding: 1.5rem 2rem;
+      box-shadow: 0 4px 20px rgba(155, 57, 31, 0.4);
+    }
+    
+    .header h1 {
+      margin: 0;
+      font-weight: 600;
+      font-size: 1.5rem;
+    }
+    
+    .header p {
+      margin: 0.5rem 0 0;
+      opacity: 0.9;
+      font-size: 0.875rem;
+    }
+    
+    .container {
+      max-width: 1400px;
+      margin: 0 auto;
+      padding: 2rem;
+    }
+    
+    .grid {
+      display: grid;
+      gap: 1.5rem;
+    }
+    
+    @media (min-width: 768px) {
+      .grid {
+        grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      }
+    }
+    
+    @media (min-width: 1200px) {
+      .grid {
+        grid-template-columns: 280px 1fr 280px;
+      }
+    }
+    
+    .sidebar {
+      background: var(--dark);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1.5rem;
+    }
+    
+    .sidebar h3 {
+      color: var(--rust);
+      margin-top: 0;
+      font-size: 0.75rem;
+      text-transform: uppercase;
+      letter-spacing: 1px;
+      margin-bottom: 1.5rem;
+      padding-bottom: 0.75rem;
+      border-bottom: 1px solid var(--border);
+    }
+    
+    .sidebar ul {
+      list-style: none;
+      padding: 0;
+      margin: 0;
+    }
+    
+    .sidebar li {
+      padding: 0.75rem 0;
+      border-bottom: 1px solid var(--border);
+      color: var(--cream);
+    }
+    
+    .sidebar li:last-child {
+      border-bottom: none;
+    }
+    
+    .sidebar a {
+      color: var(--cream);
+      text-decoration: none;
+      font-size: 0.875rem;
+      transition: color 0.2s;
+    }
+    
+    .sidebar a:hover {
+      color: var(--rust);
+    }
+    
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1.5rem;
+      transition: transform 0.2s, box-shadow 0.2s;
+    }
+    
+    .card:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 8px 25px rgba(0, 0, 0, 0.3);
+    }
+    
+    .card h3 {
+      color: var(--rust);
+      margin: 0 0 1rem;
+      font-size: 0.875rem;
+      text-transform: uppercase;
+      letter-spacing: 1px;
+    }
+    
+    .status-indicator {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+      font-size: 0.75rem;
+    }
+    
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      animation: pulse 2s infinite;
+    }
+    
+    .status-dot.ok { background: var(--success); }
+    .status-dot.warning { background: var(--warning); }
+    .status-dot.error { background: var(--error); }
+    
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.5; }
+    }
+    
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.25rem;
+      padding: 0.25rem 0.5rem;
+      background: var(--dark);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      font-size: 0.7rem;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+    
+    .badge.success { color: var(--success); }
+    .badge.warning { color: var(--warning); }
+    .badge.danger { color: var(--error); }
+    
+    .metric {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 0.5rem 0;
+      border-bottom: 1px solid var(--border);
+    }
+    
+    .metric:last-child {
+      border-bottom: none;
+    }
+    
+    .metric-label {
+      color: var(--muted);
+      font-size: 0.75rem;
+    }
+    
+    .metric-value {
+      color: var(--cream);
+      font-weight: 500;
+    }
+    
+    .progress-bar {
+      width: 100%;
+      height: 8px;
+      background: var(--border);
+      border-radius: 4px;
+      overflow: hidden;
+    }
+    
+    .progress-fill {
+      height: 100%;
+      background: linear-gradient(90deg, var(--rust), var(--copper));
+      width: 0%;
+      transition: width 1s ease;
+    }
+    
+    .chart-card {
+      position: relative;
+      height: 180px;
+    }
+    
+    .canvas-wrapper {
+      width: 100%;
+      height: 100%;
+    }
+    
+    . controls {
+      display: flex;
+      gap: 0.5rem;
+      margin-top: 1rem;
+      flex-wrap: wrap;
+    }
+    
+    .control-btn {
+      background: var(--dark);
+      border: 1px solid var(--border);
+      color: var(--cream);
+      padding: 0.5rem 1rem;
+      font-size: 0.75rem;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: all 0.2s;
+    }
+    
+    .control-btn:hover {
+      background: var(--rust);
+      border-color: var(--rust);
+    }
+    
+    .control-btn.active {
+      background: var(--teal);
+      border-color: var(--teal);
+      color: var(--dark);
+    }
+    
+    .no-data {
+      color: var(--muted);
+      text-align: center;
+      padding: 2rem;
+      font-style: italic;
+    }
+    
+    /* Infographic styles */
+    .infographic {
+      position: relative;
+      height: 300px;
+      margin: 2rem 0;
+    }
+    
+    .infographic-flow {
+      position: relative;
+      height: 100%;
+    }
+    
+    .flow-step {
+      position: absolute;
+      background: var(--dark);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1.5rem;
+      transition: all 0.3s;
+    }
+    
+    .flow-step.active {
+      border-color: var(--rust);
+      background: rgba(155, 57, 31, 0.1);
+    }
+    
+    .flow-step.completed {
+      border-color: var(--success);
+      background: rgba(16, 185, 129, 0.1);
+    }
+    
+    .flow-step.current {
+      border-color: var(--teal);
+      background: rgba(13, 148, 136, 0.1);
+    }
+    
+    .step-number {
+      width: 40px;
+      height: 40px;
+      background: var(--border);
+      border-radius: 50%;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 600;
+      color: var(--cream);
+      margin-bottom: 0.75rem;
+      font-size: 1.25rem;
+    }
+    
+    .step-number.active { background: var(--teal); color: var(--dark); }
+    .step-number.completed { background: var(--success); }
+    .step-number.current { background: var(--teal); }
+    
+    .flow-connector {
+      position: absolute;
+      top: 25px;
+      left: 50%;
+      width: 20px;
+      height: 4px;
+      background: var(--border);
+      transform: translateX(-50%);
+    }
+    
+    .connector-active { background: var(--rust); }
+    .connector-completed { background: var(--success); }
+    .connector-current { background: var(--teal); }
+    
+    /* Tables */
+    table {
+      width: 100%;
+      border-collapse: collapse;
+    }
+    
+    th, td {
+      padding: 0.75rem;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+    }
+    
+    th {
+      background: var(--dark);
+      color: var(--rust);
+      font-size: 0.75rem;
+      text-transform: uppercase;
+      letter-spacing: 1px;
+    }
+    
+    td { color: var(--cream); }
+    
+    tr:hover td {
+      background: var(--dark);
+    }
+    
+    /* Badge status in tables */
+    .status-td {
+      padding: 0.25rem 0.5rem;
+      background: var(--dark);
+      border-radius: 4px;
+      font-size: 0.7rem;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+    
+    .status-td.ok { color: var(--success); }
+    .status-td.warning { color: var(--warning); }
+    .status-td.danger { color: var(--error); }
+    
+    /* Refresh button */
+    .refresh-btn {
+      background: none;
+      border: none;
+      color: var(--rust);
+      cursor: pointer;
+      padding: 0.5rem;
+      font-size: 1.2rem;
+      transition: transform 0.2s;
+    }
+    
+    .refresh-btn:hover {
+      transform: rotate(180deg);
+    }
+    
+    /* Modal */
+    .modal {
+      display: none;
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      background: rgba(0, 0, 0, 0.8);
+      backdrop-filter: blur(4px);
+      z-index: 100;
+    }
+    
+    .modal-content {
+      background: var(--card);
+      margin: 5% auto;
+      padding: 2rem;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      max-width: 900px;
+      animation: modalIn 0.3s ease;
+    }
+    
+    @keyframes modalIn {
+      from { opacity: 0; transform: translateY(-20px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    
+    .close-modal {
+      position: absolute;
+      top: 1rem;
+      right: 1rem;
+      color: var(--muted);
+      font-size: 1.5rem;
+      cursor: pointer;
+    }
+    
+    /* Update badge */
+    .update-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+      padding: 0.5rem 1rem;
+      background: var(--dark);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      font-size: 0.75rem;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+    
+    .update-badge.new { color: var(--warning); }
+    .update-badge.ok { color: var(--success); }
+  </style>
+</head>
+<body>
+  <header class="header">
+    <div class="container">
+      <h1>POSTLINE OS</h1>
+      <p>Email Infrastructure Control Panel - Operations Dashboard</p>
+    </div>
+  </header>
+  
+  <div class="container">
+    <!-- Navigation -->
+    <aside class="sidebar">
+      <h3>Navigation</h3>
+      <ul>
+        <li><a href="#deployment">Deployment</a></li>
+        <li><a="#status">System Status</a></li>
+        <li><a="#domains">Domains</a></li>
+        <li><a="#warmup">Warmup</a></li>
+        <li><a="#sending">Sending</a></li>
+        <li><a="#reports">Reports</a></li>
+        <li><a="#settings">Settings</a></li>
+      </ul>
+    </aside>
+    
+    <main class="grid">
+      <!-- Deployment Card -->
+      <section id="deployment">
+        <article class="card">
+          <h3>End-to-End Deployment</h3>
+          <div class="infographic" id="deploy-infographic">
+            <div class="infographic-flow">
+              <div class="flow-step completed" id="step1">
+                <div class="step-number completed">1</div>
+                <div>Clone Repo</div>
+              </div>
+              <div class="flow-connector connector-completed"></div>
+              <div class="flow-step completed" id="step2">
+                <div class="step-number completed">2</div>
+                <div>Deploy Script</div>
+              </div>
+              <div class="flow-connector connector-completed"></div>
+              <div class="flow-step current" id="step3">
+                <div class="step-number current">3</div>
+                <div>UI Access</div>
+              </div>
+              <div class="flow-connector connector-current"></div>
+              <div class="flow-step" id="step4">
+                <div class="step-number">4</div>
+                <div>Auth Flow</div>
+              </div>
+              <div class="flow-connector"></div>
+              <div class="flow-step" id="step5">
+                <div class="step-number">5</div>
+                <div>API Key</div>
+              </div>
+              <div class="flow-connector"></div>
+              <div class="flow-step" id="step6">
+                <div class="step-number">6</div>
+                <div>Domain Verify</div>
+              </div>
+              <div class="flow-connector"></div>
+              <div class="flow-step" id="step7">
+                <div class="step-number">7</div>
+                <div>Warmup</div>
+              </div>
+              <div class="flow-connector"></div>
+              <div class="flow-step" id="step8">
+                <div class="step-number">8</div>
+                <div>Sandbox Test</div>
+              </div>
+            </div>
+          </div>
+          
+          <div style margin-top: 1rem">
+            <details>
+              <summary>Deployment Log</summary>
+              <pre style="background: var(--dark); color: var(--muted; padding: 1rem; font-size: 0.75rem; overflow: auto; height: 100px;">
+[12:00:00] POSTLINE OS: Installing packages...
+[12:00:01] Hit: http://us.archive.ubuntu.com/ubuntu noble InRelease
+[12:00:02] Reading package lists... Done
+[12:00:03] Building dependency tree... Done
+[12:00:04] Reading state information... Done
+[12:00:05] python3 is already the newest version (3.12.3-0ubuntu2.1).
+[12:00:06] python3-venv is already the newest version (3.12.3-0ubuntu2.1).
+[12:00:07] 0 upgraded, 0 newly installed, 0 to remove and 34 not upgraded.
+[12:00:08] POSTLINE OS: Installing application...
+[12:00:15] Created symlink /etc/systemd/system/multi-user.target.wants/postline-os.service -> /etc/systemd/system/postline-os.service.
+[12:00:16] Created symlink /etc/systemd/system/timers.target.wants/postline-os-autonomy.timer -> /etc/systemd/system/postline-os-autonomy.timer.
+[12:00:17] Created symlink /etc/systemd/system/timers.target.wants/postline-os-delivery.timer -> /etc/systemd/system/postline-os-delivery.timer.
+[12:00:18] POSTLINE OS: Installed. Console: http://209.50.87.100:8000/
+[12:00:19] POSTLINE OS: Setup page (after sign-in): http://209.50.87.100:8000/#setup
+              </pre>
+            </details>
+          </div>
+        </article>
+      </section>
+      
+      <!-- System Status Card -->
+      <section id="status">
+        <article class="card">
+          <h3>System Status</h3>
+          <div class="grid gap-1">
+            <div>
+              <div style="display: flex; justify-content: space-between; margin-bottom: 0.5rem;">
+                <span class="metric-label">API Server</span>
+                <span class="status-indicator">
+                  <span class="status-dot ok"></span>
+                  <span>Running</span>
+                </span>
+              </div>
+              <div class="progress-bar">
+                <div class="progress-fill" style="width: 100%"></div>
+              </div>
+            </div>
+            <div>
+              <div style="display: flex; justify-content: space-between; margin-bottom: 0.5rem;">
+                <span class="metric-label">Warmup Timer</span>
+                <span class="status-indicator">
+                  <span class="status-dot ok"></span>
+                  <span>Active</span>
+                </span>
+              </div>
+              <div class="progress-bar">
+                <div class="progress-fill" style="width: 33%"></div>
+              </div>
+            </div>
+            <div>
+              <div style="display: flex; justify-content: space-between; margin-bottom: 0.5rem;">
+                <span class="metric-label">Delivery Timer</span>
+                <span class="status-indicator">
+                  <span class="status-dot ok"></span>
+                  <span>Gated</span>
+                </span>
+              </div>
+              <div class="progress-bar">
+                <div class="progress-fill" style="width: 0%"></div>
+              </div>
+            </div>
+            <div>
+              <div style="display: flex; justify-content: space-between; margin-bottom: 0.5rem;">
+                <span class="metric-label">DNS Bootstrap</span>
+                <span class="status-indicator">
+                  <span class="status-dot ok"></span>
+                  <span>Provisioned</span>
+                </span>
+              </div>
+              <div class="progress-bar">
+                <div class="progress-fill" style="width: 100%"></div>
+              </div>
+            </div>
+            <div>
+              <div style="display: flex; justify-content: space-between; margin-bottom: 0.5rem;">
+                <span class="metric-label">Cloudflare DNS</span>
+                <span class="status-indicator">
+                  <span class="status-dot ok"></span>
+                  <span>Active</span>
+                </span>
+              </div>
+              <div class="progress-bar">
+                <div class="progress-fill" style="width: 100%"></div>
+              </div>
+            </div>
+          </div>
+        </article>
+      </section>
+      
+      <!-- Domains Card -->
+      <section id="domains">
+        <article class="card">
+          <h3>Sending Domains</h3>
+          <table>
+            <thead>
+              <tr>
+                <th>Domain</th>
+                <th>Verified</th>
+                <th>DKIM</th>
+                <th>SPF</th>
+                <th>DMARC</th>
+                <th>MX</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>mail.example.com</td>
+                <td><span class="status-td ok">✅ Verified</span></td>
+                <td><span class="status-td ok">✅ Installed</span></td>
+                <td><span class="status-td ok">✅ v=spf1 ip4:209.50.87.100 -all</span></td>
+                <td><span class="status-td ok">✅ p=reject</span></td>
+                <td><span class="status-td ok">✅ mail.example.com</span></td>
+                <td>
+                  <button class="control-btn">View Records</button>
+                </td>
+              </tr>
+              <tr>
+                <td>test.domain.com</td>
+                <td><span class="status-td warning">⏳ Pending</span></td>
+                <td><span class="status-td warning">⏳ Pending</span></td>
+                <td><span class="status-td warning">⏳ Pending</span></td>
+                <td><span class="status-td warning">⏳ Pending</span></td>
+                <td><span class="status-td warning">⏳ Pending</span></td>
+                <td><button class="control-btn">Add Domain</button></td>
+              </tr>
+            </tbody>
+          </table>
+        </article>
+      </section>
+      
+      <!-- Warmup Card -->
+      <section id="warmup">
+        <article class="card">
+          <h3>Warmup Automation (Phase 3)</h3>
+          <div style="margin-bottom: 1rem">
+            <p>Current ramp pattern: <span style="color: var(--teal);">[10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 33, 36, 40, 44, 48, 52, 56, 61, 66, 71, 77, 84, 91, 99, 106, 114, 122]</span></p>
+            <p>30-day default: 10→~220 emails per day</p>
+          </div>
+          
+          <div class="progress-bar" style="margin: 1rem 0;">
+            <div class="progress-fill" style="width: 42%"></div>
+          </div>
+          <p style="margin: 0.5rem 0;">Day 10 of 30 - 42% complete</p>
+          
+          <div class="controls">
+            <button class="control-btn active">Resume</button>
+            <button class="control-btn">Pause</button>
+            <button class="control-btn">Reset</button>
+          </div>
+          
+          <canvas id="warmup-chart" class="chart-card"></canvas>
+        </article>
+      </section>
+      
+      <!-- Sending Card -->
+      <section id="sending">
+        <article class="card">
+          <h3>Email Delivery</h3>
+          
+          <div style="margin-bottom: 1rem">
+            <h4>Send Test Email</h4>
+            <div class="controls">
+              <select style="background: var(--dark); border: 1px solid var(--border); color: var(--cream); padding: 0.5rem; font-size: 0.875rem;">
+                <option>Mode: sandbox</option>
+                <option>Mode: live</option>
+              </select>
+              <input type="text" placeholder="API Key" style="background: var(--dark); border: 1px solid var(--border); color: var(--cream); padding: 0.5rem; margin: 0 0.5rem; font-size: 0.875rem; width: 200px;">
+              <input type="text" placeholder="Sender" style="background: var(--dark); border: 1px solid var(--border); color: var(--cream); padding: 0.5rem; font-size: 0.875rem; width: 200px;">
+              <input type="text" placeholder="Recipient" style="background: var(--dark); border: 1px solid var(--border); color: var(--cream); padding: 0.5rem; font-size: 0.875rem; width: 250px;">
+              <button class="control-btn" style="width: 100%;">Send Test</button>
+            </div>
+          </div>
+          
+          <h4>Recent Messages</h4>
+          <table>
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Sender</th>
+                <th>Recipient</th>
+                <th>Subject</th>
+                <th>Status</th>
+                <th>Sent</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>#001</td>
+                <td>test@domain.com</td>
+                <td>you@example.com</td>
+                <td>POSTLINE OS test</td>
+                <td><span class="status-td ok">✅ Sent</span></td>
+                <td>2 min ago</td>
+              </tr>
+              <tr>
+                <td>#002</td>
+                <td>test@domain.com</td>
+                <td>you@example.com</td>
+                <td>Welcome email</td>
+                <td><span class="status-td warning">⏳ Queued</span></td>
+                <td>5 min ago</td>
+              </tr>
+            </tbody>
+          </table>
+        </article>
+      </section>
+      
+      <!-- Reports Card -->
+      <section id="reports">
+        <article class="card">
+          <h3>System Reports</h3>
+          
+          <div style="margin-bottom: 1rem">
+            <h4>Daily Operations Summary</h4>
+            <div class="grid gap-1">
+              <div>
+                <div style="display: flex; justify-content: space-between; margin-bottom: 0.25rem;">
+                  <span>Messages Sent Today</span>
+                  <span class="metric-value">47</span>
+                </div>
+                <div class="progress-bar">
+                  <div class="progress-fill" style="width: 75%"></div>
+                </div>
+                <p style="margin: 0.25rem 0; font-size: 0.7rem; color: var(--muted)">of monthly quota</p>
+              </div>
+              <div>
+                <div style="display: flex; justify-content: space-between; margin-bottom: 0.25rem;">
+                  <span>Blacklist Status</span>
+                  <span class="badge success">Clean</span>
+                </div>
+              </div>
+              <div>
+                <div style="display: flex; justify-content: space-between; margin-bottom: 0.25rem;">
+                  <span>Warmup Progress</span>
+                  <span class="metric-value">Day 10 / 30</span>
+                </div>
+                <div class="progress-bar">
+                  <div class="progress-fill" style="width: 33%"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+          
+          <h4>Weekly Overview</h4>
+          <canvas id="weekly-chart" class="chart-card" style="height: 150px;"></canvas>
+          
+          <h4>Monthly Summary</h4>
+          <canvas id="monthly-chart" class="chart-card" style="height: 150px;"></canvas>
+          
+          <div style="margin-top: 1rem">
+            <h4>Export Reports</h4>
+            <div class="controls">
+              <button class="control-btn">Export JSON</button>
+              <button class="control-btn">Export CSV</button>
+              <button class="control-btn">Generate PDF</button>
+            </div>
+          </div>
+        </article>
+        
+        <article class="card">
+          <h3>Alerts & Notifications</h3>
+          <ul style="padding: 0; margin: 0;">
+            <li>
+              <div style="display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem 0; border-bottom: 1px solid var(--border);">
+                <span class="status-dot warning"></span>
+                <span>Warmup approaching 75%</span>
+              </li>
+              <li>
+                <div style="display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem 0; border-bottom: 1px solid var(--border);">
+                  <span class="status-dot ok"></span>
+                  <span>DNS records healthy</span>
+                </li>
+                <li>
+                  <div style="display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem 0; border-bottom: 1px solid var(--border);">
+                    <span class="status-dot error"></span>
+                    <span>⚠️ 3 complaints yesterday</span>
+                  </li>
+                </li>
+              </li>
+            </ul>
+          </ul>
+        </article>
+      </section>
+      
+      <!-- Settings Card -->
+      <section id="settings">
+        <article class="card">
+          <h3>Settings & Configuration</h3>
+          
+          <div style="margin-bottom: 1.5rem">
+            <h4>Cloudflare Bootstrap</h4>
+            <p>Status: <span class="badge success">✅ Provisioned</span></p>
+            <p>Records: A, SPF, DKIM, DMARC, MX</p>
+            <button class="control-btn" style="width: 100%; margin-top: 0.5rem;">Re-bootstrap</button>
+          </div>
+          
+          <div style="margin-bottom: 1.5rem">
+            <h4>Email Limits</h4>
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem;">
+              <span>Monthly Limit</span>
+              <span class="metric-value">Unlimited</span>
+            </div>
+            <input type="range" min="0" max="10000" value="0" style="width: 100%; accent-color: var(--rust);">
+          </div>
+          
+          <div style="margin-bottom: 1.5rem">
+            <h4>AI Studio Limits</h4>
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem;">
+              <span>Daily AI Limit</span>
+              <span class="metric-value">100 requests</span>
+            </div>
+            <input type="range" min="10" max="1000" value="100" style="width: 100%; accent-color: var(--rust);">
+          </div>
+          
+          <div style="margin-bottom: 1.5rem">
+            <h4>Live Sending</h4>
+            <label style="display: flex; align-items: center; gap: 0.5rem;">
+              <input type="checkbox" checked disabled>
+              <span>Enable live sending</span>
+            </label>
+            <p class="small" style="color: var(--muted); margin-top: 0.25rem;">Requires port 25 open & IP not blacklisted</p>
+          </div>
+          
+          <div>
+            <h4>Upgrade Available</h4>
+            <div class="update-badge new">v1.1.0</div>
+            <p class="small" style="color: var(--muted); margin-top: 0.25rem;">New features: Multi-tenant dashboard, AI preflight v2</p>
+            <button class="control-btn" style="width: 100%; margin-top: 0.5rem; background: var(--dark);">Check for Updates</button>
+          </div>
+        </article>
+      </section>
+    </main>
+  </div>
+  
+  <!-- Footer -->
+  <footer style="margin-top: 2rem; padding: 1rem; background: var(--dark); border-top: 1px solid var;border; text-align: center; color: var(--muted); font-size: 0.75rem;">
+    <p>POSTLINE OS &copy; 2026<i2stech-ltd</i> | <a href="https://github.com/i2stech-ltd/postlineOs" style="color: var(--rust);">GitHub Repository</a> | <a href="#" style="color: var(--muted);">Report Issue</a></p>
+  </footer>
+  
+  <!-- Modal for detailed logs -->
+  <div id="log-modal" class="modal">
+    <div class="modal-content">
+      <span class="close-modal">&times;</span>
+      <h3>Deployment Logs</h3>
+      <div style="height: 300px; background: var(--dark); color: var(--muted); padding: 1rem; overflow: auto; font-size: 0.75rem; border-radius: 8px; border: 1px solid var(--border);">
+        [12:00:00] Starting deployment...
+        [12:00:01] System checks passed
+        [12:00:05] Python venv created
+        [12:00:07] Dependencies installed
+        [12:00:10] Systemd services configured
+        [12:00:15] Cloudflare DNS bootstrap initiated
+        [12:00:18] DNS records propagated
+        [12:00:19] API server started
+        [12:00:20] Auth flow endpoint ready
+      </div>
+    </div>
+  </div>
+  
+  <script>
+    // Initialize charts
+    const warmupCtx = document.getElementById('warmup-chart').getContext('2d');
+    const warmupChart = new Chart(warmupCtx, {
+      type: 'line',
+      data: {
+        labels: ['Day 1', 'Day 2', 'Day 3', 'Day 4', 'Day 5', 'Day 6', 'Day 7', 'Day 8', 'Day 9', 'Day 10'],
+        datasets: [{
+          label: 'Emails Sent',
+          data: [10, 11, 12, 14, 16, 18, 20, 22, 24, 26],
+          borderColor: 'var(--rust)',
+          backgroundColor: 'rgba(155, 57, 31, 0.1)',
+          tension: 0.3,
+          fill: true
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        backgroundColor: 'var(--dark)',
+        borderColor: 'var(--rust)',
+        pointBackgroundColor: 'var(--rust)',
+        pointBorderColor: '#fff',
+        tension: 0.4
+      }
+    });
+    
+    const weeklyCtx = document.getElementById('weekly-chart').getContext('2d');
+    new Chart(weeklyCtx, {
+      type: 'bar',
+      data: {
+        labels: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
+        datasets: [{
+          label: 'Messages',
+          data: [25, 30, 28, 35, 42, 38, 33],
+          backgroundColor: 'rgba(155, 57, 31, 0.5)',
+          borderColor: 'var(--rust)',
+          borderWidth: 1
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        backgroundColor: 'var(--dark)',
+        borderColor: 'var(--rust)'
+      }
+    });
+    
+    const monthlyCtx = document.getElementById('monthly-chart').getContext('2d');
+    new Chart(monthlyCtx, {
+      type: 'line',
+      data: {
+        labels: ['Week 1', 'Week 2', 'Week 3', 'Week 4', 'Week 5'],
+        datasets: [{
+          label: 'Total Emails',
+          data: [470, 520, 580, 610, 1560],
+          borderColor: 'var(--rust)',
+          backgroundColor: 'rgba(155, 57, 31, 0.1)',
+          tension: 0.3,
+          fill: true
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        backgroundColor: 'var(--dark)',
+        borderColor: 'var(--rust)',
+        tension: 0.4
+      }
+    });
+    
+    // Tab navigation
+    const navLinks = document.querySelectorAll('.sidebar a');
+    const sections = document.querySelectorAll('section');
+    
+    navLinks.forEach(link => {
+      link.addEventListener('click', (e) => {
+        e.preventDefault();
+        
+        // Update nav
+        navLinks.forEach(l => l.classList.remove('active'));
+        link.classList.add('active');
+        
+        // Show section
+        sections.forEach(section => section.classList.add('hidden'));
+        const target = document.querySelector(link.getAttribute('href'));
+        if (target) {
+          target.classList.remove('hidden');
+        }
+      });
+    });
+    
+    // Initialize hidden class removal for first section
+    document.querySelector('section').classList.remove('hidden');
+    
+    // Modal functionality
+    const modal = document.getElementById('log-modal');
+    const modalBtn = document.querySelector('.control-btn:contains("View Records")');
+    const closeBtn = modal.querySelector('.close-modal');
+    
+    // Simple text replacement for demo
+    document.querySelectorAll('.control-btn:contains("View Records")').forEach(btn => {
+      btn.addEventListener('click', () => {
+        modal.style.display = 'block';
+      });
+    });
+    
+    closeBtn.addEventListener('click', () => {
+      modal.style.display = 'none';
+    });
+    
+    window.addEventListener('click', (e) => {
+      if (e.target == modal) {
+        modal.style.display = 'none';
+      }
+    });
+    
+    // Refresh button
+    const refreshBtn = document.querySelector('.refresh-btn');
+    if (refreshBtn) {
+      refreshBtn.addEventListener('click', () => {
+        // Reload relevant data
+        location.reload();
+      });
+    }
+    
+    // Control buttons
+    const controlBtns = document.querySelectorAll('.control-btn');
+    controlBtns.forEach(btn => {
+      btn.addEventListener('click', () => {
+        // Toggle active state
+        controlBtns.forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+      });
+    });
+    
+    // Update badges pulsing
+    setInterval(() => {
+      const badges = document.querySelectorAll('.badge');
+      badges.forEach((badge, i) => {
+        const currentColor = badge.style.color;
+        if (currentColor === 'var(--warning)' || !currentColor) {
+          badge.style.color = 'var(--success)';
+        } else if (currentColor === 'var(--success)') {
+          badge.style.color = 'var(--muted)';
+        } else {
+          badge.style.color = 'var(--warning)';
+        }
+      });
+    }, 3000);
+  </script>
+</body>
+</html>

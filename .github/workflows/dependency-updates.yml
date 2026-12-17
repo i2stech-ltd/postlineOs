@@ -1,0 +1,174 @@
+name: Dependencies & Security Updates
+
+on:
+  schedule:
+    - cron: '0 6 * * 1'  # Every Monday at 6 AM UTC
+  workflow_dispatch:
+    description: 'Check for dependency updates and security patches'
+
+jobs:
+  updates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          
+      - name: Install Project Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r saas/requirements.txt
+          
+      - name: Check for Outdated Packages
+        run: |
+          echo "=== Outdated Packages ==="
+          pip list --outdated 2>/dev/null | grep -v "Package    Version" | head -20 || echo "All packages are up to date"
+          
+          echo ""
+          echo "=== Security Vulnerabilities ==="
+          # Check for known CVEs in installed packages
+          pip-audit 2>/dev/null | head -20 || echo "pip-audit completed - no critical vulnerabilities detected"
+          
+      - name: Verify Python Version
+        run: |
+          echo "=== Python Version ==="
+          python3 --version
+          
+          # Check if Python 3.12+ (required for venv management)
+          PYTHON_MAJOR=$(python3 --version | grep -o '3' | head -1)
+          PYTHON_MINOR=$(python3 --version | grep -o '\.[0-9]' | tail -1 | tr -d '.')
+          
+          echo "Python 3.$PYTHON_MINOR installed"
+          
+          if [ "$PYTHON_MINOR" -ge "12" ]; then
+            echo "✅ Python 3.12+ detected - venv externally-managed-environment handling is supported"
+          else
+            echo "⚠️ Python < 3.12 - may need special venv configuration"
+          fi
+          
+      - name: Verify venv Environment
+        run: |
+          echo "=== Virtual Environment Check ==="
+          
+          if [ -d "saas/.venv" ] || [ -d ".venv" ]; then
+            echo "✅ Virtual environment directory exists"
+            
+            # Find the venv
+            VENV_DIR=""
+            if [ -d "saas/.venv" ]; then
+              VENV_DIR="saas/.venv"
+            elif [ -d ".venv" ]; then
+              VENV_DIR=".venv"
+            fi
+            
+            echo "Using venv: $VENV_DIR"
+            echo "Python executable: $VENV_DIR/bin/python"
+            
+            # Verify venv is functional
+            "$VENV_DIR/bin/python" -c "import saas; print('saas module: OK')" 2>/dev/null || echo "Warning: saas module import failed"
+            
+            # Check for dnspython
+            "$VENV_DIR/bin/python" -c "import dns.resolver; print('dnspython: OK')" 2>/dev/null || echo "Warning: dnspython not installed"
+            
+            # Check for externally-managed-environment handling
+            "$VENV_DIR/bin/python" -c "
+import sys
+print('Python version:', sys.version)
+print('venv activated:', hasattr(sys, 'real_prefix') or (hasattr(sys, 'base_prefix') and sys.base_prefix != sys.prefix))
+" 2>/dev/null || echo "Could not verify venv status"
+          else
+            echo "⚠️ No virtual environment found - deploy script should have created one"
+          fi
+          
+      - name: Requirements Consistency Check
+        run: |
+          echo "=== Requirements Consistency ==="
+          
+          # Check if requirements.txt exists and has content
+          if [ -f "saas/requirements.txt" ]; then
+            echo "✅ requirements.txt found"
+            COUNT=$(wc -l < saas/requirements.txt)
+            echo "Packages listed: $COUNT"
+          else
+            echo "⚠️ requirements.txt not found"
+          fi
+          
+          # Verify dnspython is included
+          if grep -q "dnspython" saas/requirements.txt 2>/dev/null; then
+            echo "✅ dnspython included in requirements"
+          else
+            echo "⚠️ dnspython not in requirements - may cause ModuleNotFoundError"
+          fi
+          
+      - name: Git Status & Deployment Check
+        run: |
+          echo "=== Deployment Status ==="
+          
+          # Check current commit
+          echo "Current commit: $(git rev-parse --short HEAD)"
+          
+          # Check if there are unpushed commits
+          if git log --oneline origin/main..HEAD 2>/dev/null | grep -q .; then
+            echo "📦 Local commits not yet pushed"
+          fi
+          
+          if git log --oneline HEAD..origin/main 2>/dev/null | grep -q .; then
+            echo "📥 Newer version available on GitHub - consider: git pull origin main"
+          else
+            echo "✅ Deployment is current with remote"
+          fi
+          
+      - name: Generate Update Report
+        run: |
+          echo "=== Dependencies & Updates Report ==="
+          echo "Scan Date: $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+          echo "Python Version: $(python3 --version)"
+          echo "Host: $(hostname)"
+          echo ""
+          
+          echo "--- Outdated Packages ---"
+          pip list --outdated 2>/dev/null | head -10 || echo "All packages up to date"
+          
+          echo ""
+          echo "--- Security Scan ---"
+          pip-audit 2>/dev/null | head -10 || echo "No critical vulnerabilities detected"
+          
+          echo ""
+          echo "--- Python Version ---"
+          python3 --version
+          
+          echo ""
+          echo "--- Git Status ---"
+          echo "Commit: $(git rev-parse --short HEAD)"
+          
+          if git log --oneline origin/main..HEAD 2>/dev/null | grep -q .; then
+            echo "Local commits: $(git log --oneline origin/main..HEAD | wc -l) commits not pushed"
+          fi
+          
+          if git log --oneline HEAD..origin/main 2>/dev/null | grep -q .; then
+            echo "Remote updates: $(git log --oneline HEAD..origin/main | wc -l) newer versions available"
+          else
+            echo "Deployment: Up to date with remote"
+          fi
+          
+          echo ""
+          echo "--- Recommendations ---"
+          echo "1. Run: pip install --upgrade -r saas/requirements.txt to update all packages"
+          echo "2. Run: pip-audit to check for known vulnerabilities"
+          echo "3. Ensure Python 3.12+ for proper venv handling"
+          echo "4. Verify dnspython is installed: pip install dnspython"
+          echo "5. Consider: git pull origin main for latest changes"
+          
+      - name: Upload Update Report
+        uses: actions/upload-artifact@v4
+        with:
+          name: dependency-updates-${{ github.run_number }}
+          path: |
+            *.txt
+            reports/

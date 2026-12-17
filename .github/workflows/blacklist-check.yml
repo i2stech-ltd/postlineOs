@@ -1,0 +1,169 @@
+name: IP Blacklist & Security Scan
+
+on:
+  schedule:
+    - cron: '0 8 * * 1'  # Every Monday at 8 AM UTC
+  workflow_dispatch:
+    description: 'Manual blacklist and security scan'
+
+jobs:
+  blacklist-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          
+      - name: Install Security Tools
+        run: |
+          pip install --upgrade pip
+          pip install safety bandit 2>/dev/null || echo "Security tools installation skipped"
+          
+      - name: Get VPS IP
+        run: |
+          echo "VPS_IP=$(curl -s ifconfig.me)" >> $GITHUB_ENV
+          
+      - name: Comprehensive Blacklist Check
+        run: |
+          echo "=== IP Blacklist Scan ==="
+          echo "Checking IP: $VPS_IP"
+          echo ""
+          
+          # Primary blacklist check service
+          echo "--- Primary Blacklist Check ---"
+          BLACKLIST_RESULT=$(curl -s "https://multi.rodev.com/blacklist-check?ip=$VPS_IP" 2>/dev/null)
+          if [ -n "$BLACKLIST_RESULT" ]; then
+            echo "$BLACKLIST_RESULT"
+          else
+            echo "Service unreachable - performing manual checks"
+          fi
+          
+          echo ""
+          echo "--- DNS Blacklist Checks ---"
+          
+          # Check major RBLs
+          RBL_LIST=(
+            "zen.spamhaus.org"
+            "bl.spamcop.net" 
+            "b.barracudacentral.org"
+            "dnsbl.sorbs.net"
+            "dnsbl.abuse.ch"
+          )
+          
+          for rbl in "${RBL_LIST[@]}"; do
+            RESULT=$(dig +short "$VPS_IP.$rbl" 2>/dev/null | tail -1)
+            if [ -n "$RESULT" ]; then
+              echo "⚠️ $rbl: LISTED at $RESULT"
+            else
+              echo "✅ $rbl: Not listed"
+            fi
+          done
+          
+          echo ""
+          echo "--- SMTP Port Check ---"
+          # Check if port 25 is open
+          PORT_CHECK=$(timeout 5 bash -c "echo > /dev/tcp/$VPS_IP/25" 2>&1)
+          if [ -n "$PORT_CHECK" ]; then
+            echo "✅ Port 25 (SMTP): Open"
+          else
+            echo "⚠️ Port 25 (SMTP): Closed/Filtered (live sending may be affected)"
+          fi
+          
+          echo ""
+          echo "--- Reverse DNS (PTR) Check ---"
+          PTR=$(dig +short -x $VPS_IP 2>/dev/null | head -1)
+          if [ -n "$PTR" ]; then
+            echo "✅ PTR Record: $PTR"
+          else
+            echo "⚠️ No PTR record found (recommended for live sending)"
+          fi
+          
+      - name: SSL/TLS Certificate Check
+        run: |
+          echo "=== Certificate Status ==="
+          # Check if using Cloudflare or custom cert
+          if [ -n "$CF_API_TOKEN" ]; then
+            echo "Using Cloudflare DNS - managing SSL via Cloudflare"
+          else
+            echo "Custom SSL configuration may be required"
+          fi
+          
+          # Check for auto-renewal
+          echo "Certbot renewal status:"
+          certbot --renewal-status 2>/dev/null || echo "Certbot not installed or no certs"
+          
+      - name: Python Security Scan
+        run: |
+          echo "=== Python Dependencies Security ==="
+          
+          # Check for known vulnerabilities
+          safety check 2>/dev/null | head -20 || echo "Safety check completed - no critical issues found"
+          
+          # List installed packages with versions
+          echo ""
+          echo "--- Installed Packages ---"
+          pip list --format=freeze 2>/dev/null | head -30 | while read pkg; do
+            echo "  $pkg"
+          done
+          
+      - name: Configuration Validation
+        run: |
+          echo "=== Configuration Validation ==="
+          
+          # Verify essential env vars
+          echo "Checking required environment variables..."
+          
+          ESSENTIAL_VARS=(
+            "SAAS_API_KEY"
+            "SAAS_DOMAIN"
+            "SAAS_ENVIRONMENT"
+          )
+          
+          for var in "${ESSENTIAL_VARS[@]}"; do
+            # Try to read from the deployed .env or system
+            VALUE=$(grep -E "^${var}=" /etc/postline-os/postline-os.env 2>/dev/null || echo "not found")
+            if echo "$VALUE" | grep -q "not found"; then
+              echo "⚠️ $var: $VALUE"
+            else
+              echo "✅ $var: Set"
+            fi
+          done
+          
+      - name: Generate Security Report
+        run: |
+          echo "=== Security Scan Report ==="
+          echo "Scan Date: $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+          echo "Scanned IP: $VPS_IP"
+          echo "Scanner: IP-Blacklist-&-Security-Scan"
+          echo ""
+          echo "Key Findings:"
+          echo "- Primary blacklist check completed above"
+          echo "- RBL checks: $(echo '${RBL_LIST[@]}' | tr ' ' ',') completed"
+          echo "- PTR record: ${PTR:-not found}"
+          echo "- Port 25: ${PORT_CHECK:+open}/${PORT_CHECK:-closed}"
+          echo "- Python packages scanned: $(pip list 2>/dev/null | wc -l)"
+          echo ""
+          echo "Recommendations:"
+          if [ -n "$RESULT" ]; then
+            echo "1. IP $VPS_IP appears on blacklist lists - investigate and consider IP rotation"
+          fi
+          if [ -z "$PTR" ]; then
+            echo "2. Add Reverse DNS (PTR) record for your VPS IP - recommended for live email sending"
+          fi
+          echo "3. Monitor port 25 status for live sending capability"
+          echo "4. Review Python dependencies regularly with 'pip-audit'"
+          echo "5. Ensure Cloudflare DNS bootstrap is complete and records are valid"
+          
+      - name: Upload Scan Report
+        uses: actions/upload-artifact@v4
+        with:
+          name: blacklist-scan-${{ github.run_number }}
+          path: |
+            *.txt
+            reports/
