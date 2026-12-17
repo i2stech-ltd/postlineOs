@@ -387,10 +387,6 @@ systemctl restart postline-os.service
   <a href="https://github.com/Mriridescent">
     <img src="https://img.shields.io/badge/Mriridescent- GitHub-181717?style=for-the-badge&logo=github&logoColor=white" alt="@Mriridescent"/>
   </a>
-  <span style="margin:0 10px; font-size:0.8rem; color:6b7280;">&nbsp;|&nbsp;</span>
-  <a href="https://github.com/C0sm0s">
-    <img src="https://img.shields.io/badge/C0sm0s- GitHub-181717?style=for-the-badge&logo=github&logoColor=white" alt="@C0sm0s"/>
-  </a>
 </div>
 
 ---
