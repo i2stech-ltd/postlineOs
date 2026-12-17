@@ -52,6 +52,8 @@ AUTONOMY_SERVICE=/etc/systemd/system/postline-os-autonomy.service
 AUTONOMY_TIMER=/etc/systemd/system/postline-os-autonomy.timer
 PORT="${POSTLINE_PORT:-8000}"
 HOST="${POSTLINE_HOST:-0.0.0.0}"
+APP_USER="${APP_USER:-root}"
+APP_DIR="${APP_DIR:-$APP}"
 
 command -v python3 >/dev/null || fail 'python3 is required.'
 python3 -c 'import venv' >/dev/null 2>&1 || true
