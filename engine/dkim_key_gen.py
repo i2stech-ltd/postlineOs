@@ -2,7 +2,15 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from pathlib import Path
 import os
-from branding import display_brand
+_ENGINE_DIR = Path(__file__).resolve().parent
+_ROOT_DIR = _ENGINE_DIR.parent
+for _p in (str(_ROOT_DIR), str(_ENGINE_DIR)):
+    if _p not in __import__('sys').path:
+        __import__('sys').path.insert(0, _p)
+try:
+    from engine.branding import display_brand
+except ImportError:
+    from branding import display_brand
 
 def generate_dkim_keys():
     """Generates a new RSA key pair for DKIM and saves them to the dkim_keys directory."""

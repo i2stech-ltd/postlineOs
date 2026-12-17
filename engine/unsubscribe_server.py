@@ -16,7 +16,16 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-from common import ROOT, db_connect, ensure_dirs, get_unsub_email, load_env, log_line, suppress
+_ENGINE_DIR = Path(__file__).resolve().parent
+_ROOT_DIR = _ENGINE_DIR.parent
+for _p in (str(_ROOT_DIR), str(_ENGINE_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+try:
+    from engine.common import ROOT, db_connect, ensure_dirs, get_unsub_email, load_env, log_line, suppress
+except ImportError:
+    from common import ROOT, db_connect, ensure_dirs, get_unsub_email, load_env, log_line, suppress
 
 
 class Handler(BaseHTTPRequestHandler):

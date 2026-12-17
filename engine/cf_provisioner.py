@@ -20,40 +20,36 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from common import (
-    ROOT,
-    bounce_domain,
-    env_bool,
-    get_public_ip,
-    load_env,
-    mail_host,
-    sending_domain,
-)
-from branding import display_brand
+_ENGINE_DIR = Path(__file__).resolve().parent
+_ROOT_DIR = _ENGINE_DIR.parent
+for _p in (str(_ROOT_DIR), str(_ENGINE_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
-CF_API = "https://api.cloudflare.com/client/v4"
-
-
-class CFError(RuntimeError):
-    pass
-
-
-def cf_request(method: str, endpoint: str, token: str, payload=None):
-    url = CF_API + endpoint
-    headers = {
-        "Authorization": f"Bearer {token}",
-        "Content-Type": "application/json",
-        "User-Agent": "turnkey-mailer/1.0",
-    }
-    data = json.dumps(payload).encode("utf-8") if payload is not None else None
-    req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            body = resp.read().decode("utf-8")
-            return json.loads(body) if body else {}
-    except urllib.error.HTTPError as e:
-        body = e.read().decode("utf-8", errors="replace")
-        raise CFError(f"Cloudflare API {method} {endpoint} failed: {e.code} {body}") from e
+try:
+    from engine.common import (
+        ROOT,
+        bounce_domain,
+        env_bool,
+        get_public_ip,
+        load_env,
+        mail_host,
+        sending_domain,
+    )
+    from engine.branding import display_brand
+    from engine.cloudflare_client import CFError, cf_request
+except ImportError:
+    from common import (
+        ROOT,
+        bounce_domain,
+        env_bool,
+        get_public_ip,
+        load_env,
+        mail_host,
+        sending_domain,
+    )
+    from branding import display_brand
+    from cloudflare_client import CFError, cf_request
 
 
 def get_zone_name(zone_id: str, token: str) -> str:
@@ -432,9 +428,9 @@ def main():
     dkim_val = read_dkim_value(sd)
     upsert_record(zone_id, token, "TXT", f"default._domainkey.{sd}", dkim_val)
 
-    dmarc_policy = env.get("DMARC_POLICY", "none").strip().lower()
+    dmarc_policy = env.get("DMARC_POLICY", "quarantine").strip().lower()
     if dmarc_policy not in {"none", "quarantine", "reject"}:
-        dmarc_policy = "none"
+        dmarc_policy = "quarantine"
     rua = env.get("DMARC_RUA_EMAIL", f"dmarc@{sd}").strip()
     dmarc_val = f"v=DMARC1; p={dmarc_policy}; rua=mailto:{rua}; adkim=s; aspf=s; pct=100; fo=1"
     upsert_record(zone_id, token, "TXT", f"_dmarc.{sd}", dmarc_val)

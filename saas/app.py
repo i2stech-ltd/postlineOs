@@ -216,6 +216,31 @@ class EmailInput(JsonInput):
         return normalize_mailbox(value).lower()
 
 
+class WarmupScheduleInput(JsonInput):
+    daily_volumes: list[int] = Field(default=None, description="Custom daily send volumes. If not provided, a default 30-day ramp is generated.")
+
+    @field_validator("daily_volumes")
+    @classmethod
+    def validate_volumes(cls, value: list[int] | None) -> list[int] | None:
+        if value is not None and len(value) == 0:
+            raise ValueError("daily_volumes must have at least one day")
+        if value is not None:
+            for v in value:
+                if not isinstance(v, int) or v < 0:
+                    raise ValueError("daily_volumes must contain non-negative integers")
+        return value
+
+
+class ComplaintReport(JsonInput):
+    """Received from Gmail Postmaster/SMTP Feedback Loop."""
+    complainant_domain: str = Field(min_length=1, max_length=254)
+    complainant_email: str = Field(min_length=3, max_length=254, normalize_email=True)
+    recipient: str = Field(min_length=3, max_length=254, normalize_email=True)
+    timestamp: int = Field(description="Unix epoch seconds when complaint was generated")
+    signal_type: Literal["postmaster", "feedback_loop"] = "postmaster"
+    user_ip: str = Field(default="", max_length=64, repr=False)
+
+
 class LoginInput(EmailInput):
     password: str = Field(min_length=1, max_length=128, repr=False)
 
@@ -1605,8 +1630,112 @@ def setup_status(request: Request, principal: Workspace) -> dict[str, object]:
     }
 
 
-@router.get("/health")
-def health(request: Request) -> dict[str, object]:
+@router.post("/tenants", status_code=201)
+def create_tenant(request: Request, data: NamedInput) -> dict[str, str]:
+    """Create a new tenant/workspace. Returns tenant_id and sets up defaults."""
+    now = int(time.time())
+    tenant_id = str(uuid4())
+    with _db(request).transaction() as connection:
+        # Check if tenant already exists (by email uniqueness)
+        existing = connection.execute(
+            "SELECT id FROM tenants WHERE email = ?", (data.name,)
+        ).fetchone()
+        if existing:
+            raise HTTPException(409, "A tenant with this email already exists")
+        connection.execute(
+            "INSERT INTO tenants (id, name, email) VALUES (?, ?, ?) ON CONFLICT(email) DO NOTHING",
+            (tenant_id, data.name, data.name),
+        )
+        connection.execute(
+            "INSERT INTO owner_credentials (tenant_id, salt, password_hash) VALUES (?, ?, ?)",
+            (tenant_id, *new_password("Postline2024")),  # Default password set at creation
+        )
+        record_audit(
+            connection,
+            tenant_id,
+            "owner",
+            "tenant.created",
+            "tenant",
+            tenant_id,
+            {"name": data.name},
+            now,
+        )
+    return {"id": tenant_id, "name": data.name}
+
+
+@router.post("/warmup/schedule")
+def warmup_schedule(request: Request, data: WarmupScheduleInput) -> dict[str, object]:
+    """Schedule a warmup plan with daily send volumes."""
+    now = int(time.time())
+    tenant_id, _ = workspace
+    with _db(request).transaction() as connection:
+        # Parse the requested daily volumes (start small, ramp up)
+        daily_volumes = data.daily_volumes or []
+        if not daily_volumes:
+            # Default warmup: start at 10 emails/day, ramp 10% each day for 30 days
+            daily_volumes = [10 * (int(1.1 ** i)) for i in range(30)]
+
+        # Store the warmup schedule
+        connection.execute(
+            "INSERT INTO warmup_schedule (id, tenant_id, daily_volumes, created_at) VALUES (?, ?, ?, ?)",
+            (str(uuid4()), tenant_id, json.dumps(daily_volumes), now),
+        )
+        record_audit(
+            connection,
+            tenant_id,
+            "api_key",
+            "warmup.schedule",
+            "warmup",
+            str(uuid4()),
+            {"num_days": len(daily_volumes), "total_emails": sum(daily_volumes)},
+            now,
+        )
+
+    return {
+        "scheduled": True,
+        "num_days": len(daily_volumes),
+        "total_emails": sum(daily_volumes),
+        "plan": daily_volumes[:7],  # First 7 days visible
+    }
+
+
+@router.get("/warmup/status")
+def warmup_status(request: Request) -> dict[str, object]:
+    """Return current warmup progress."""
+    tenant_id, _ = workspace
+    now = int(time.time())
+    with _db(request).connect() as connection:
+        row = connection.execute(
+            "SELECT daily_volumes, created_at FROM warmup_schedule WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 1",
+            (tenant_id,),
+        ).fetchone()
+        if not row:
+            return {"warmup_active": False, "phase": "not_started", "current_day": 0, "total_days": 0}
+
+        daily_volumes = json.loads(row["daily_volumes"])
+        created_at = row["created_at"]
+        days_elapsed = max(0, now - created_at) // 86400  # days since creation
+        current_day = min(days_elapsed, len(daily_volumes) - 1)
+        today_volume = daily_volumes[current_day] if current_day < len(daily_volumes) else 0
+
+        # Count total sends for today (from messages table)
+        total_sent_today = connection.execute(
+            "SELECT COUNT(*) FROM messages WHERE tenant_id = ? AND created_at > ? AND created_at < ?",
+            (tenant_id, now - 86400, now),
+        ).fetchone()[0]
+
+    return {
+        "warmup_active": True,
+        "phase": "ramping",
+        "current_day": current_day + 1,
+        "total_days": len(daily_volumes),
+        "today_recommended": today_volume,
+        "today_sent": total_sent_today,
+        "plan_first_7": daily_volumes[:7],
+    }
+
+
+def _health_check(request: Request) -> dict[str, object]:
     settings = _settings(request)
     now = int(time.time())
     with closing(_db(request).connect()) as connection:
@@ -2236,6 +2365,209 @@ def ai_inbox(request: Request, workspace: Workspace, data: AIInboxInput) -> dict
         data.model_dump(),
         {"intent": data.intent, "thread_bytes": len(data.thread_text.encode("utf-8"))},
     )
+
+
+@router.post("/ai/spam-score")
+def ai_spam_score(request: Request, workspace: Workspace, data: SendInput) -> dict[str, object]:
+    """Analyze message content for spam indicators and return a score 0-100."""
+    tenant_id, _ = workspace
+    now = int(time.time())
+    with closing(_db(request).connect()) as connection:
+        # Simple spam scoring based on content patterns
+        subject = data.subject or ""
+        text = data.text or ""
+
+        score = 0
+        flags: list[str] = []
+
+        # Check subject for common spam patterns
+        subject_upper = subject.upper()
+
+        # ALL CAPS words (4+ chars)
+        all_caps = re.findall(r'\b[A-Z]{4,}\b', subject_upper)
+        if all_caps:
+            score += len(all_caps) * 8
+            flags.append(f"ALL CAPS words: {', '.join(all_caps[:5])}")
+
+        # Spam trigger phrases
+        spam_phrases = [
+            "FREE", "WIN", "CLICK HERE", "RISK FREE", "100% FREE",
+            "GUARANTEED", "RISK-FREE", "LIMITED TIME", "ACT NOW",
+        ]
+        for phrase in spam_phrases:
+            if phrase in subject_upper:
+                score += 15
+                if phrase not in flags:
+                    flags.append(phrase)
+
+        # Excessive exclamation marks
+        excl_count = subject_upper.count('!')
+        if excl_count >= 3:
+            score += 10
+            flags.append(f"{excl_count} exclamation marks")
+
+        # Title case or ALL CAPS subject
+        if subject_upper == subject.strip().upper() and len(subject) > 5:
+            score += 5
+            flags.append("ALL CAPS subject")
+
+        # Check body text for patterns
+        text_lower = text.lower()
+
+        # CAPS lock words in body (all-caps phrases 5+ chars)
+        body_all_caps = re.findall(r'[A-Z]{5,}', text[:500])
+        if body_all_caps:
+            score += min(len(body_all_caps) * 3, 15)
+            flags.append(f"ALL CAPS phrases in body")
+
+        # Urgency/pressure language
+        urgency_phrases = ["urgent", "important", "expires", "deadline", "today"]
+        for phrase in urgency_phrases:
+            if phrase in text_lower:
+                score += 3
+
+        # Cap the score at 100
+        score = min(score, 100)
+
+        # Determine risk level
+        if score >= 70:
+            risk = "high"
+        elif score >= 40:
+            risk = "medium"
+        else:
+            risk = "low"
+
+        # Suggestions
+        suggestions: list[str] = []
+        if score >= 40:
+            suggestions.append("Consider revising subject to reduce spam indicators")
+            if all_caps:
+                suggestions.append("Use title case or mixed case in subject")
+            if any(phrase in subject_upper for phrase in ["FREE", "WIN", "CLICK HERE"]):
+                suggestions.append("Avoid spam-trigger phrases like FREE, WIN, CLICK HERE")
+            if excl_count >= 3:
+                suggestions.append("Limit exclamation marks to 1-2 per subject")
+            if risk == "high":
+                suggestions.append("Consider A/B testing with a cleaner subject line")
+
+        with _db(request).transaction() as connection:
+            connection.execute(
+                "INSERT INTO ai_runs (id, tenant_id, actor, task, provider, model, fallback, input, output, approved, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)",
+                (
+                    str(uuid4()),
+                    tenant_id,
+                    "api_user",
+                    "spam-score",
+                    "built-in",
+                    "built-in",
+                    False,
+                    json.dumps({"subject": subject, "text": text}, separators=(",", ":"), ensure_ascii=False),
+                    json.dumps(
+                        {
+                            "score": score,
+                            "risk": risk,
+                            "flags": flags,
+                            "suggestions": suggestions,
+                        },
+                        separators=(",", ":"),
+                        ensure_ascii=False,
+                    ),
+                    now,
+                ),
+            )
+        record_audit(
+            connection,
+            tenant_id,
+            "api_key",
+            "ai.spam-score",
+            "ai_run",
+            str(uuid4()),
+            {"score": score, "risk": risk, "num_flags": len(flags)},
+            now,
+        )
+
+    return {
+        "score": score,
+        "risk": risk,
+        "flags": flags,
+        "suggestions": suggestions,
+    }
+
+
+@router.post("/tenants", status_code=201)
+def create_tenant(request: Request, data: NamedInput) -> dict[str, str]:
+    """Create a new tenant/workspace. Returns tenant_id."""
+    now = int(time.time())
+    tenant_id = str(uuid4())
+    with _db(request).transaction() as connection:
+        # Check if tenant already exists (by name uniqueness)
+        existing = connection.execute(
+            "SELECT id FROM tenants WHERE name = ?", (data.name,)
+        ).fetchone()
+        if existing:
+            raise HTTPException(409, "A tenant with this name already exists")
+        connection.execute(
+            "INSERT INTO tenants (id, name) VALUES (?, ?) ON CONFLICT(name) DO NOTHING",
+            (tenant_id, data.name),
+        )
+        # Set up default owner credentials
+        connection.execute(
+            "INSERT INTO owner_credentials (tenant_id, salt, password_hash) VALUES (?, ?, ?)",
+            (tenant_id, *new_password("Postline2024")),
+        )
+        record_audit(
+            connection,
+            tenant_id,
+            "owner",
+            "tenant.created",
+            "tenant",
+            tenant_id,
+            {"name": data.name},
+            now,
+        )
+    return {"id": tenant_id, "name": data.name}
+
+
+@router.post("/complaints")
+def receive_complaint(request: Request, data: ComplaintReport) -> dict[str, str]:
+    """Receive abuse reports from Gmail Postmaster/SMTP Feedback Loop."""
+    now = int(time.time())
+    tenant_id, _ = workspace
+    complained_emails: list[str] = []
+
+    # Parse the complaint report - handle both single and batch reports
+    with _db(request).transaction() as connection:
+        # Add each complained email to suppressions table
+        for email in [data.recipient]:
+            # Check if already suppressed
+            existing = connection.execute(
+                "SELECT id FROM suppressions WHERE email = ?", (email,)
+            ).fetchone()
+            if not existing:
+                connection.execute(
+                    "INSERT INTO suppressions (email, reason, created_at) VALUES (?, 'complaint', ?)",
+                    (email, now),
+                )
+                complained_emails.append(email)
+                record_audit(
+                    connection,
+                    tenant_id,
+                    "api_key",
+                    "complaint.received",
+                    "suppression",
+                    email,
+                    {"complainant_domain": data.complainant_domain,
+                     "complainant_email": data.complainant_email,
+                     "signal_type": data.signal_type},
+                    now,
+                )
+
+    return {
+        "acknowledged": True,
+        "complained_emails": complained_emails,
+        "message": f"{len(complained_emails)} email(s) added to suppression list",
+    }
 
 
 def _ai_preview(output: str) -> str:

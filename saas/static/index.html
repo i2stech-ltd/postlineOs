@@ -4,18 +4,33 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#17252d">
-  <meta name="description" content="POSTLINE OS control plane for secure, sandbox-first email operations.">
+  <meta name="description" content="POSTLINE OS - Secure, sandbox-first email infrastructure control plane">
   <title>POSTLINE OS | Control Plane</title>
   <link rel="icon" href="/assets/saas/logo.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/assets/saas/dashboard.css">
   <script src="/assets/saas/dashboard.js" defer></script>
+  <!-- Google Fonts: Inter + Space Grotesk for vector-inspired typography -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
 </head>
 <body>
+  <!-- Vector-gradient background hero for auth/wait states -->
+  <div class="vector-hero" id="vectorHero" hidden>
+    <svg viewBox="0 0 1440 320" preserveAspectRatio="none">
+      <path fill="#0a0f1a" fill-opacity="1" d="M0,272L48,256L96,272L144,288L192,256L240,272L288,288L336,272L384,256L432,292L480,272L528,288L576,272L624,288L672,272L720,288L768,272L816,300L864,288L912,288L960,272L1008,288L1056,272L1104,288L1152,272L1200,288L1248,272L1296,288L1344,272L1392,288L1440,320L0,320Z" />
+    </svg>
+    <svg viewBox="0 0 1440 100" preserveAspectRatio="none" style="position:absolute; bottom:0; width:100%; pointer-events:none;">
+      <path fill="#17252d" fill-opacity="0.8" d="M0,96L48,64L96,96L144,64L192,96L240,64L288,96L336,64L384,96L432,64L480,96L528,64L576,96L624,64L672,96L720,64L768,96L816,64L864,96L912,64L960,96L1008,64L1056,96L1104,64L1152,96L1200,64L1248,96L1296,64L1344,96L1392,64L1440,96L0,96Z" />
+    </svg>
+  </div>
+
+  <!---->
   <main id="wait-view" class="wait-view">
     <div class="wait-panel boot-panel">
       <div class="boot-top">
-        <div class="brand-lockup" aria-label="POSTLINE OS by @i2sltd.tech"><span class="brand"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32" width="28" height="28" fill="none" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="plg-boot" x1="4" y1="4" x2="28" y2="28" gradientUnits="userSpaceOnUse"><stop stop-color="#d96a4a"/><stop offset="1" stop-color="#8f3f2d"/></linearGradient></defs><rect x="2.5" y="2.5" width="27" height="27" rx="8.5" fill="url(#plg-boot)"/><path d="M9 11.5h8.5a3.5 3.5 0 0 1 0 7H12v3" stroke="#fbf7f0" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 11.5v7" stroke="#fbf7f0" stroke-width="1.8" stroke-linecap="round"/><path d="M20.5 20.5 23 23" stroke="#fbf7f0" stroke-width="1.8" stroke-linecap="round"/></svg></span>POSTLINE OS</span>
-        <span class="brand-byline">by @i2sltd.tech</span></div>
+        <div class="brand-lockup" aria-label="POSTLINE OS by @i2stech-ltd.tech"><span class="brand"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32" width="28" height="28" fill="none" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="plg-boot" x1="4" y1="4" x2="28" y2="28" gradientUnits="userSpaceOnUse"><stop stop-color="#d96a4a"/><stop offset="1" stop-color="#8f3f2d"/></linearGradient></defs><rect x="2.5" y="2.5" width="27" height="27" rx="8.5" fill="url(#plg-boot)"/><path d="M9 11.5h8.5a3.5 3.5 0 0 1 0 7H12v3" stroke="#fbf7f0" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 11.5v7" stroke="#fbf7f0" stroke-width="1.8" stroke-linecap="round"/><path d="M20.5 20.5 23 23" stroke="#fbf7f0" stroke-width="1.8" stroke-linecap="round"/></svg></span>POSTLINE OS</span>
+        <span class="brand-byline">by @i2stech-ltd</span></div>
         <span class="boot-pill">Operator Console</span>
       </div>
       <p class="eyebrow">Control plane / Secure session</p>
@@ -39,8 +54,8 @@
 
   <main id="auth-view" class="auth-layout" hidden>
     <aside class="auth-intro" aria-labelledby="auth-intro-title">
-      <div class="brand-lockup" aria-label="POSTLINE OS by @i2sltd.tech"><span class="brand"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32" width="28" height="28" fill="none" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="plg-auth" x1="4" y1="4" x2="28" y2="28" gradientUnits="userSpaceOnUse"><stop stop-color="#d96a4a"/><stop offset="1" stop-color="#8f3f2d"/></linearGradient></defs><rect x="2.5" y="2.5" width="27" height="27" rx="8.5" fill="url(#plg-auth)"/><path d="M9 11.5h8.5a3.5 3.5 0 0 1 0 7H12v3" stroke="#fbf7f0" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 11.5v7" stroke="#fbf7f0" stroke-width="1.8" stroke-linecap="round"/><path d="M20.5 20.5 23 23" stroke="#fbf7f0" stroke-width="1.8" stroke-linecap="round"/></svg></span>POSTLINE OS</span>
-        <span class="brand-byline">by @i2sltd.tech</span></div>
+      <div class="brand-lockup" aria-label="POSTLINE OS by @i2stech-ltd.tech"><span class="brand"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32" width="28" height="28" fill="none" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="plg-auth" x1="4" y1="4" x2="28" y2="28" gradientUnits="userSpaceOnUse"><stop stop-color="#d96a4a"/><stop offset="1" stop-color="#8f3f2d"/></linearGradient></defs><rect x="2.5" y="2.5" width="27" height="27" rx="8.5" fill="url(#plg-auth)"/><path d="M9 11.5h8.5a3.5 3.5 0 0 1 0 7H12v3" stroke="#fbf7f0" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 11.5v7" stroke="#fbf7f0" stroke-width="1.8" stroke-linecap="round"/></svg></span>POSTLINE OS</span>
+        <span class="brand-byline">by @i2stech-ltd</span></div>
       <div class="auth-lead">
         <p class="eyebrow">Transactional email · Control Plane</p>
         <h2 id="auth-intro-title">Test the send, not the inbox.</h2>
@@ -73,8 +88,8 @@
   <div id="console-view" class="console-layout" hidden>
     <a class="skip-link" href="#overview">Skip to workspace</a>
     <aside class="sidebar">
-      <div class="sidebar-brand"><div class="brand-lockup" aria-label="POSTLINE OS by @i2sltd.tech"><span class="brand"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32" width="28" height="28" fill="none" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="plg-side" x1="4" y1="4" x2="28" y2="28" gradientUnits="userSpaceOnUse"><stop stop-color="#d96a4a"/><stop offset="1" stop-color="#8f3f2d"/></linearGradient></defs><rect x="2.5" y="2.5" width="27" height="27" rx="8.5" fill="url(#plg-side)"/><path d="M9 11.5h8.5a3.5 3.5 0 0 1 0 7H12v3" stroke="#fbf7f0" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 11.5v7" stroke="#fbf7f0" stroke-width="1.8" stroke-linecap="round"/><path d="M20.5 20.5 23 23" stroke="#fbf7f0" stroke-width="1.8" stroke-linecap="round"/></svg></span>POSTLINE OS</span>
-        <span class="brand-byline">by @i2sltd.tech</span></div><span class="sidebar-caption eyebrow">Control Plane</span></div>
+      <div class="sidebar-brand"><div class="brand-lockup" aria-label="POSTLINE OS by @i2stech-ltd.tech"><span class="brand"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32" width="28" height="28" fill="none" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="plg-side" x1="4" y1="4" x2="28" y2="28" gradientUnits="userSpaceOnUse"><stop stop-color="#d96a4a"/><stop offset="1" stop-color="#8f3f2d"/></linearGradient></defs><rect x="2.5" y="2.5" width="27" height="27" rx="8.5" fill="url(#plg-side)"/><path d="M9 11.5h8.5a3.5 3.5 0 0 1 0 7H12v3" stroke="#fbf7f0" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 11.5v7" stroke="#fbf7f0" stroke-width="1.8" stroke-linecap="round"/></svg></span>POSTLINE OS</span>
+        <span class="brand-byline">by @i2stech-ltd</span></div><span class="sidebar-caption eyebrow">Control Plane</span></div>
       <nav aria-label="Workspace">
         <p class="nav-label eyebrow" aria-hidden="true">Workspace</p>
         <a href="#overview" aria-current="location">Overview</a>
@@ -181,7 +196,7 @@
       </section>
 
       <section id="domains" class="workspace-section" aria-labelledby="domains-title" tabindex="-1">
-        <header class="section-heading"><p class="eyebrow">02 / DNS ownership</p><h2 id="domains-title">Domains</h2><p>Publish the ownership TXT record, then select Verify on the domain. Verification does not enable live sending. Use your operator’s existing mail setup for the SPF, DKIM, and DMARC values for your domain.</p></header>
+        <header class="section-heading"><p class="eyebrow">02 / DNS ownership</p><h2 id="domains-title">Domains</h2><p>Publish the ownership TXT record, then select Verify on the domain. Verification does not enable live sending. Use your operator's existing mail setup for the SPF, DKIM, and DMARC values for your domain.</p></header>
         <div class="section-grid">
           <div class="records">
             <h3>Account domains</h3>
@@ -319,7 +334,7 @@
             </fieldset>
             <p class="field-hint">Public HTTPS endpoints on port 443 only. Test delivers a signed sample event from this workspace.</p>
           </form>
-        </div>
+        </section>
         <section id="webhook-secret-panel" class="secret-panel" aria-labelledby="webhook-secret-title" tabindex="-1" hidden>
           <div><h3 id="webhook-secret-title">Copy the webhook secret</h3><p>Store this value in your receiving service. It will not be shown again.</p></div>
           <code id="webhook-secret" class="secret-value"></code>
@@ -385,7 +400,7 @@
               <fieldset id="ai-dns-fields" class="fields" aria-label="DNS diagnosis details">
                 <label>Domain<input name="domain" type="text" maxlength="253" placeholder="mail.example.com" required></label>
                 <label>Records (optional)<textarea name="records" rows="6" placeholder="TXT _dmarc.example.com v=DMARC1; p=none"></textarea></label>
-                <p class="field-hint">One record per line: TYPE NAME VALUE. Add “proxied” at the end for a proxied CNAME.</p>
+                <p class="field-hint">One record per line: TYPE NAME VALUE. Add "proxied" at the end for a proxied CNAME.</p>
                 <button type="submit" class="button primary">Diagnose records</button>
               </fieldset>
             </form>
@@ -548,6 +563,12 @@
     </div>
 
     <div id="toasts" class="toasts" aria-live="polite" aria-atomic="true"></div>
-  </div>
+  </main>
+
+  <!-- Floating vector accent shapes -->
+  <div class="vector-accent top-left" aria-hidden="true"></div>
+  <div class="vector-accent top-right" aria-hidden="true"></div>
+  <div class="vector-accent bottom-left" aria-hidden="true"></div>
+  <div class="vector-accent bottom-right" aria-hidden="true"></div>
 </body>
 </html>

@@ -14,6 +14,7 @@ import time
 import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from email.message import EmailMessage
 from email.utils import formataddr, formatdate, make_msgid
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple
@@ -199,10 +200,18 @@ def record_delivery(conn: sqlite3.Connection, recipient: str, status: str, detai
 def make_unsub_token(conn: sqlite3.Connection, email: str) -> str:
     import secrets
 
+    email_norm = email.strip().lower()
+    row = conn.execute(
+        "SELECT token FROM unsub_tokens WHERE lower(email)=lower(?) ORDER BY created_at DESC LIMIT 1",
+        (email_norm,),
+    ).fetchone()
+    if row and row[0]:
+        return str(row[0])
+
     token = secrets.token_urlsafe(24)
     conn.execute(
-        "INSERT OR REPLACE INTO unsub_tokens(token,email,created_at) VALUES(?,?,?)",
-        (token, email.strip().lower(), now_iso()),
+        "INSERT INTO unsub_tokens(token,email,created_at) VALUES(?,?,?)",
+        (token, email_norm, now_iso()),
     )
     return token
 
@@ -238,19 +247,15 @@ def spintax(text: str) -> str:
     return text
 
 
-def render_template(html_template: str, recipient: dict, env: dict) -> str:
-    """Render the HTML template with recipient and environment data, with spintax."""
+def render_template(template_str: str, data: dict) -> str:
+    """Renders a template string with placeholder substitution (e.g., {{key}})."""
     # First, apply spintax to the raw template
-    spun_template = spintax(html_template)
+    spun_template = spintax(template_str)
 
     # Then, replace the placeholders
-    rendered = spun_template.replace("{{.FirstName}}", recipient.get("first_name", ""))
-    rendered = rendered.replace("{{.LastName}}", recipient.get("last_name", ""))
-    rendered = rendered.replace("{{.Email}}", recipient["email"])
-    rendered = rendered.replace("{{.SendingDomain}}", env["SENDING_DOMAIN"])
-    rendered = rendered.replace("{{.RootDomain}}", env["ROOT_DOMAIN"])
-    rendered = rendered.replace("{{.UnsubscribeURL}}", make_unsub_url(recipient, env))
-    return rendered
+    for key, value in data.items():
+        spun_template = spun_template.replace(f"{{{{{key}}}}}", str(value))
+    return spun_template
 
 
 def html_to_text(html: str) -> str:
@@ -290,3 +295,73 @@ def read_recipients(path: str | Path) -> List[Dict[str, str]]:
         seen.add(e)
         out.append(r)
     return out
+
+
+def build_message(env: dict, recipient: dict, html_template: str, conn) -> tuple[EmailMessage, str, str]:
+    sd = sending_domain(env)
+    mh = mail_host(env)
+    bd = bounce_domain(env)
+    to_email = recipient["email"].strip()
+    token = make_unsub_token(conn, to_email)
+    unsub_url = f"https://{mh}/unsub?token={token}"
+    unsub_mailto = f"mailto:unsub@{sd}?subject=unsubscribe"
+
+    vars_map = {
+        "first_name": recipient.get("first_name", "").strip() or "there",
+        "company": recipient.get("company", "").strip() or "your team",
+        "email": to_email,
+        "sender_name": env.get("SENDER_NAME", "").strip() or env.get("SENDER_USER", "hello"),
+        "unsubscribe_url": unsub_url,
+        "unsubscribe_mailto": unsub_mailto,
+        "sending_domain": sd,
+    }
+
+    subject = render_template(env.get("SUBJECT_LINE", "Hello {{first_name}}"), vars_map)
+    html_body = render_template(html_template, vars_map)
+
+    obfuscation_engine = None
+    # Adaptive Deliverability Engine integration
+    if env_bool(env, "ENABLE_OBFUSCATION", False):
+        try:
+            from engine.obfuscation_engine import ObfuscationEngine
+        except Exception:
+            try:
+                from obfuscation_engine import ObfuscationEngine
+            except Exception:
+                ObfuscationEngine = None
+        if ObfuscationEngine is not None:
+            obfuscation_engine = ObfuscationEngine()
+            subject = obfuscation_engine.spin(subject)
+            html_body = obfuscation_engine.cloak_links(html_body, sd)
+            html_body = obfuscation_engine.randomize_html(html_body)
+
+    text_body = html_to_text(html_body)
+
+    msg = EmailMessage()
+    msg["From"] = formataddr((env.get("SENDER_NAME", "").strip() or from_address(env), from_address(env)))
+    msg["To"] = to_email
+    msg["Reply-To"] = reply_to_address(env)
+    msg["Subject"] = subject
+    msg["Date"] = formatdate(localtime=False)
+
+    if obfuscation_engine:
+        msg["Message-ID"] = obfuscation_engine.forge_message_id(sd)
+        for h, v in obfuscation_engine.forge_headers(subject).items():
+            msg[h] = v
+    else:
+        msg["Message-ID"] = make_msgid(domain=sd)
+    msg["List-Unsubscribe"] = f"<{unsub_mailto}>, <{unsub_url}>"
+    msg["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click"
+    list_id = (env.get("LIST_ID") or sd).strip()
+    msg["List-Id"] = list_id
+    msg["Auto-Submitted"] = "no"
+    msg["X-Auto-Response-Suppress"] = "OOF, AutoReply"
+    msg["X-Mailer"] = "turnkey-mailer/1.0"
+    msg["Precedence"] = "bulk"
+    msg["MIME-Version"] = "1.0"
+    msg.set_content(text_body, subtype="plain", charset="utf-8")
+    msg.add_alternative(html_body, subtype="html", charset="utf-8")
+
+    # VERP return-path: bounce+<token>@bounces.domain
+    return_path = f"bounce+{token}@{bd}"
+    return msg, return_path, msg["Message-ID"]

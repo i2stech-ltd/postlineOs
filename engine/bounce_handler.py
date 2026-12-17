@@ -16,7 +16,16 @@ import re
 import sys
 from pathlib import Path
 
-from common import ROOT, db_connect, load_env, log_line, suppress, ensure_dirs
+_ENGINE_DIR = Path(__file__).resolve().parent
+_ROOT_DIR = _ENGINE_DIR.parent
+for _p in (str(_ROOT_DIR), str(_ENGINE_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+try:
+    from engine.common import ROOT, db_connect, load_env, log_line, suppress, ensure_dirs
+except ImportError:
+    from common import ROOT, db_connect, load_env, log_line, suppress, ensure_dirs
 
 
 def extract_emails(text: str) -> list[str]:
