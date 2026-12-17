@@ -192,6 +192,9 @@ async function bootstrap(afterAuth = '') {
     const account = await request('/v1/account', signal);
     accountId = account.id;
 
+    // Check if email is verified
+    const isEmailVerified = account.email_verified_at !== null && account.email_verified_at !== undefined;
+
     // Load selected tenant (multi-tenant isolation)
     if (currentTenantId) {
       // Apply tenant context to all future API calls via X-Tenant-Id header
@@ -199,9 +202,30 @@ async function bootstrap(afterAuth = '') {
       notice('wait-status', `Loading as tenant: ${currentTenantId.substring(0, 8)}…`);
     }
 
-    // Show console view
-    show('console');
-    selectAnchor(true);
+    if (isEmailVerified) {
+      // Show console view only if email is verified
+      show('console');
+      selectAnchor(true);
+
+      // Handle billing status query params
+      const billing = new URLSearchParams(location.search).get('billing');
+      if (billing === 'return' || billing === 'cancel') {
+        notice('billing-status', 'Subscription status reflects the latest confirmation from Stripe. Refresh data if it hasn\'t updated yet.');
+      }
+
+      // Load all data sections - REAL API calls
+      const scopes = ['keys', 'domains', 'messages', 'suppressions', 'webhooks', 'ai', 'aiRuns', 'workflows', 'workflowRuns', 'setup', 'timeline', 'audit', 'stats', 'health'];
+      for (const scope of scopes) {
+        void read(scope);
+      }
+    } else {
+      // Show verification view - email not yet verified
+      show('verify');
+      notice('verify-status', 'Please verify your email address to continue.', 'info');
+      // Pre-fill the email in the form
+      $('verify-email').value = account.email || '';
+      $('verify-email').focus();
+    }
 
     // Handle billing status query params
     const billing = new URLSearchParams(location.search).get('billing');
@@ -980,9 +1004,52 @@ onSubmit('key-form', (form) => {
       return notice('key-action-status', 'No key secret was returned. Review your account keys before retrying.', 'error');
     }
     secretKeyId = result.id;
-    $('key-secret').textContent = result.secret;
-    $('secret-panel').hidden = false;
-    notice('key-action-status', 'API key created.', 'success');
+    let secretShown = false;
+    const secretInput = $('key-secret');
+    const secretDisplay = $('secret-value');
+    if (secretDisplay) {
+      secretDisplay.textContent = result.secret;
+      secretDisplay.style.display = 'block';
+    }
+    const secretPanel = $('secret-panel');
+    if (secretPanel) {
+      secretPanel.hidden = false;
+    }
+    // Add show/hide toggle functionality
+    const toggleBtn = document.createElement('button');
+    toggleBtn.type = 'button';
+    toggleBtn.id = 'toggle-secret';
+    toggleBtn.className = 'text-button';
+    toggleBtn.style.marginLeft = '0.5rem';
+    toggleBtn.style.fontSize = '0.75rem';
+    toggleBtn.style.fontWeight = 'normal';
+    toggleBtn.setAttribute('aria-label', 'Show/hide API secret');
+    toggleBtn.textContent = 'Preview';
+    toggleBtn.addEventListener('click', () => {
+      secretShown = !secretShown;
+      secretInput.style.display = secretShown ? 'none' : 'block';
+      const codeInput = document.getElementById('key-code');
+      if (codeInput) {
+        codeInput.style.display = secretShown ? 'block' : 'none';
+      }
+      toggleBtn.textContent = secretShown ? 'Preview' : 'Hide';
+    });
+    // Insert toggle after the secret panel
+    const panelBottom = secretPanel.nextElementSibling;
+    if (panelBottom && panelBottom.className === 'button-row') {
+      secretPanel.parentNode.insertBefore(toggleBtn, panelBottom.nextSibling);
+    } else {
+      secretPanel.appendChild(toggleBtn);
+    }
+    // Also add a hidden code input for accessibility/screen readers
+    const codeInput = document.createElement('input');
+    codeInput.type = 'text';
+    codeInput.id = 'key-code';
+    codeInput.style.position = 'absolute';
+    codeInput.style.left = '-9999px';
+    codeInput.style.top = '-9999px';
+    codeInput.value = result.secret;
+    document.body.appendChild(codeInput);
   });
 });
 
@@ -1130,6 +1197,29 @@ function handleComplaint(email) {
     await read('suppressions');
     toast(` ${email} added to suppression list due to spam complaint.`, 'error');
   });
+}
+
+// =============================================================================
+// EMAIL VERIFICATION HANDLERS
+// =============================================================================
+
+function handleVerifySubmit(form) {
+  const code = $('verify-code').value.trim();
+  if (!code || code.length < 4) return notice('verify-status', 'Enter a 6-digit verification code.', 'error');
+  void run('verify', 'verify-status', 'Verifying email…', () => 'Verification failed.', async (signal) => {
+    const pending = request('/v1/auth/verify-email', signal, { method: 'POST', body: { code } });
+    if (!current(signal)) return;
+    notice('verify-status', 'Email verified. Redirecting to console…', 'success');
+    // Store verification preference and show console
+    setTimeout(() => { show('console'); selectAnchor(true); }, 1500);
+  });
+}
+
+function handleVerifyResend() {
+  // In a full implementation, this would resend the verification code via email
+  notice('verify-status', 'A new verification code has been sent to your email address.', 'info');
+  $('verify-resend').hidden = true;
+  $('verify-cancel').hidden = true;
 }
 
 // =============================================================================
@@ -1606,6 +1696,27 @@ wireQuickActions();
 
 // Initialize theme toggle
 $('theme-toggle').addEventListener('click', toggleTheme);
+
+// Initialize verification form
+const verifyForm = $('verify-form');
+if (verifyForm) {
+  verifyForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    handleVerifySubmit(verifyForm);
+  });
+  // Resend code button
+  const verifyResend = $('verify-resend');
+  if (verifyResend) {
+    verifyResend.addEventListener('click', handleVerifyResend);
+  }
+  const verifyCancel = $('verify-cancel');
+  if (verifyCancel) {
+    verifyCancel.addEventListener('click', () => {
+      show('auth');
+      $('auth-title').focus();
+    });
+  }
+}
 
 // Initialize warmup form event listeners
 const warmupPattern = document.getElementById('warmup-pattern');

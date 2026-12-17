@@ -53,6 +53,33 @@
   </main>
 
   <main id="auth-view" class="auth-layout" hidden>
+    <!-- Verification code input hidden within auth for now; will be shown via CSS -->
+  </main>
+
+  <main id="verify-view" class="verify-layout" hidden>
+    <div class="verify-panel">
+      <div class="verify-top">
+        <div class="brand-lockup" aria-label="POSTLINE OS by @i2stech-ltd.tech"><span class="brand"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32" width="28" height="28" fill="none" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="plg-verify" x1="4" y1="4" x2="28" y2="28" gradientUnits="userSpaceOnUse"><stop stop-color="#d96a4a"/><stop offset="1" stop-color="#8f3f2d"/></linearGradient></defs><rect x="2.5" y="2.5" width="27" height="27" rx="8.5" fill="url(#plg-verify)"/><path d="M9 11.5h8.5a3.5 3.5 0 0 1 0 7H12v3" stroke="#fbf7f0" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 11.5v7" stroke="#fbf7f0" stroke-width="1.8" stroke-linecap="round"/></svg></span>POSTLINE OS</span>
+        <span class="brand-byline">by @i2stech-ltd</span></div>
+      </div>
+      <p class="eyebrow">Email Verification</p>
+      <h2 class="verify-title">Verify your email address</h2>
+      <p class="verify-subtext">A verification code has been sent to your email address.</p>
+      <form id="verify-form" method="post" autocomplete="off">
+        <fieldset id="verify-fields" class="fields" aria-label="Verification code">
+          <label>Verification code<input id="verify-code" name="code" type="number" autocomplete="off" maxlength="6" required></label>
+        </fieldset>
+        <div class="form-actions">
+          <button id="verify-submit" type="submit" class="button primary">Verify</button>
+          <button id="verify-resend" type="button" class="button secondary" hidden>Resend code</button>
+          <button id="verify-cancel" type="button" class="text-button" hidden>Cancel</button>
+        </div>
+        <p id="verify-status" class="notice" role="status"></p>
+      </form>
+    </div>
+  </main>
+
+  <main id="console-view" class="console-layout" hidden>
     <aside class="auth-intro" aria-labelledby="auth-intro-title">
       <div class="brand-lockup" aria-label="POSTLINE OS by @i2stech-ltd.tech"><span class="brand"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32" width="28" height="28" fill="none" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="plg-auth" x1="4" y1="4" x2="28" y2="28" gradientUnits="userSpaceOnUse"><stop stop-color="#d96a4a"/><stop offset="1" stop-color="#8f3f2d"/></linearGradient></defs><rect x="2.5" y="2.5" width="27" height="27" rx="8.5" fill="url(#plg-auth)"/><path d="M9 11.5h8.5a3.5 3.5 0 0 1 0 7H12v3" stroke="#fbf7f0" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 11.5v7" stroke="#fbf7f0" stroke-width="1.8" stroke-linecap="round"/></svg></span>POSTLINE OS</span>
         <span class="brand-byline">by @i2stech-ltd</span></div>
