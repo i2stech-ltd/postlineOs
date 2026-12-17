@@ -7,7 +7,12 @@ _SCHEMA = """
 CREATE TABLE IF NOT EXISTS tenants (
     id TEXT PRIMARY KEY NOT NULL,
     name TEXT NOT NULL,
-    email TEXT NOT NULL COLLATE NOCASE UNIQUE
+    email TEXT NOT NULL COLLATE NOCASE UNIQUE,
+    email_verification_code TEXT,
+    email_verification_sent_at INTEGER,
+    email_verified_at INTEGER,
+    reset_token TEXT,
+    reset_token_expires INTEGER
 );
 CREATE TABLE IF NOT EXISTS owner_credentials (
     tenant_id TEXT PRIMARY KEY NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
@@ -185,7 +190,81 @@ CREATE TABLE IF NOT EXISTS workflow_runs (
     created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS workflow_runs_tenant ON workflow_runs(tenant_id, created_at DESC, id DESC);
+CREATE TABLE IF NOT EXISTS contacts (
+    id TEXT PRIMARY KEY NOT NULL,
+    tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    email TEXT NOT NULL COLLATE NOCASE,
+    name TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'subscribed' CHECK (status IN ('subscribed','unsubscribed','bounced','complained')),
+    attributes TEXT NOT NULL DEFAULT '{}',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    UNIQUE (tenant_id, email)
+);
+CREATE INDEX IF NOT EXISTS contacts_tenant_updated ON contacts(tenant_id, updated_at DESC, id DESC);
+CREATE TABLE IF NOT EXISTS audiences (
+    id TEXT PRIMARY KEY NOT NULL,
+    tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    UNIQUE (tenant_id, name)
+);
+CREATE INDEX IF NOT EXISTS audiences_tenant_updated ON audiences(tenant_id, updated_at DESC, id DESC);
+CREATE TABLE IF NOT EXISTS audience_members (
+    tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    audience_id TEXT NOT NULL REFERENCES audiences(id) ON DELETE CASCADE,
+    contact_id TEXT NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+    added_at INTEGER NOT NULL,
+    PRIMARY KEY (audience_id, contact_id)
+);
+CREATE INDEX IF NOT EXISTS audience_members_tenant ON audience_members(tenant_id, audience_id);
+CREATE TABLE IF NOT EXISTS campaigns (
+    id TEXT PRIMARY KEY NOT NULL,
+    tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    from_email TEXT NOT NULL,
+    reply_to TEXT NOT NULL DEFAULT '',
+    text_body TEXT NOT NULL DEFAULT '',
+    html_body TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','scheduled','sending','sent','paused','cancelled','failed')),
+    audience_id TEXT REFERENCES audiences(id) ON DELETE SET NULL,
+    template_id TEXT REFERENCES templates(id) ON DELETE SET NULL,
+    scheduled_at INTEGER,
+    started_at INTEGER,
+    completed_at INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS campaigns_tenant_updated ON campaigns(tenant_id, updated_at DESC, id DESC);
+CREATE TABLE IF NOT EXISTS campaign_messages (
+    id TEXT PRIMARY KEY NOT NULL,
+    campaign_id TEXT NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+    tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    contact_id TEXT REFERENCES contacts(id) ON DELETE SET NULL,
+    message_id TEXT REFERENCES messages(id) ON DELETE SET NULL,
+    recipient TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','queued','sandboxed','submitted','failed','skipped')),
+    error TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    UNIQUE (campaign_id, recipient)
+);
+CREATE INDEX IF NOT EXISTS campaign_messages_campaign ON campaign_messages(campaign_id, created_at DESC, id DESC);
 """
+
+# Additive column migrations for databases created before a column existed.
+# CREATE TABLE IF NOT EXISTS does not alter existing tables, so apply these
+# defensively on every initialize(). Names are hardcoded (no injection risk).
+_MIGRATIONS: tuple[tuple[str, str, str], ...] = (
+    ("tenants", "email_verification_code", "TEXT"),
+    ("tenants", "email_verification_sent_at", "INTEGER"),
+    ("tenants", "email_verified_at", "INTEGER"),
+    ("tenants", "reset_token", "TEXT"),
+    ("tenants", "reset_token_expires", "INTEGER"),
+)
 
 
 def subscription_state(connection: sqlite3.Connection, tenant_id: str, now: int) -> str:
@@ -281,6 +360,16 @@ class Database:
             if connection.execute("PRAGMA journal_mode = WAL").fetchone()[0] != "wal":
                 raise RuntimeError("Could not enable SQLite WAL")
             connection.executescript(f"BEGIN IMMEDIATE;\n{_SCHEMA}\nCOMMIT;")
+            # Bring pre-existing databases up to date with additive columns.
+            for table, column, definition in _MIGRATIONS:
+                existing = {
+                    row[1] for row in connection.execute(f"PRAGMA table_info({table})")
+                }
+                if column not in existing:
+                    connection.execute(
+                        f"ALTER TABLE {table} ADD COLUMN {column} {definition}"
+                    )
+            connection.commit()
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:

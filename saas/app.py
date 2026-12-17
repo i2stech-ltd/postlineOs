@@ -104,6 +104,10 @@ _BODY_LIMITS = {
     "/v1/templates": 65536,
     "/v1/bootstrap/cloudflare": 4096,
     "/v1/workflows": 8192,
+    "/v1/contacts": 4096,
+    "/v1/contacts/import": 2_100_000,
+    "/v1/audiences": 4096,
+    "/v1/campaigns": 131072,
 }
 _WEBHOOK_EVENTS = frozenset(
     {
@@ -143,6 +147,10 @@ class ApiProtection:
                 limit = _BODY_LIMITS.get(path)
                 if limit is None and path.startswith("/v1/templates/"):
                     limit = _BODY_LIMITS["/v1/templates"]
+                if limit is None and path.startswith("/v1/audiences/"):
+                    limit = _BODY_LIMITS["/v1/audiences"]
+                if limit is None and path.startswith("/v1/campaigns/"):
+                    limit = 4096
         if limit is None:
             await self.app(scope, receive, send_private)
             return
@@ -604,6 +612,85 @@ class TemplateInput(JsonInput):
     @classmethod
     def validate_body(cls, value: str) -> str:
         return _text_field(value, 20000, required=False)
+
+class ContactInput(JsonInput):
+    email: str = Field(min_length=3, max_length=254)
+    name: str = Field(default="", max_length=120)
+    status: Literal["subscribed", "unsubscribed", "bounced", "complained"] = "subscribed"
+    attributes: dict[str, object] = Field(default_factory=dict)
+
+    @field_validator("email")
+    @classmethod
+    def validate_email(cls, value: str) -> str:
+        return normalize_mailbox(value).lower()
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        return _plain_field(value) if value else ""
+
+
+class ContactImportInput(JsonInput):
+    csv_text: str = Field(min_length=1, max_length=2_000_000)
+    audience_id: str | None = Field(default=None, max_length=64)
+    default_status: Literal["subscribed", "unsubscribed"] = "subscribed"
+
+
+class AudienceInput(JsonInput):
+    name: str = Field(min_length=1, max_length=120)
+    description: str = Field(default="", max_length=500)
+
+    @field_validator("name", "description")
+    @classmethod
+    def validate_text(cls, value: str) -> str:
+        return _plain_field(value) if value else ""
+
+
+class AudienceMemberInput(JsonInput):
+    contact_id: str = Field(default="", max_length=64)
+    email: str = Field(default="", max_length=254)
+
+    @field_validator("email")
+    @classmethod
+    def validate_email(cls, value: str) -> str:
+        return normalize_mailbox(value).lower() if value else ""
+
+
+class CampaignInput(JsonInput):
+    name: str = Field(min_length=1, max_length=120)
+    subject: str = Field(min_length=1, max_length=200)
+    from_email: str = Field(min_length=3, max_length=254)
+    reply_to: str = Field(default="", max_length=254)
+    text_body: str = Field(default="", max_length=20000)
+    html_body: str = Field(default="", max_length=20000)
+    audience_id: str | None = Field(default=None, max_length=64)
+    template_id: str | None = Field(default=None, max_length=64)
+    mode: Literal["sandbox", "live"] = "sandbox"
+
+    @field_validator("name", "subject")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        return _plain_field(value).strip()
+
+    @field_validator("from_email")
+    @classmethod
+    def validate_from(cls, value: str) -> str:
+        return normalize_mailbox(value).lower()
+
+    @field_validator("reply_to")
+    @classmethod
+    def validate_reply(cls, value: str) -> str:
+        return normalize_mailbox(value).lower() if value else ""
+
+    @field_validator("text_body", "html_body")
+    @classmethod
+    def validate_body(cls, value: str) -> str:
+        return _text_field(value, 20000, required=False)
+
+
+class CampaignSendInput(JsonInput):
+    mode: Literal["sandbox", "live"] = "sandbox"
+    limit: int = Field(default=500, ge=1, le=5000)
 
 
 class AIPreflightInput(JsonInput):
@@ -1877,6 +1964,12 @@ def warmup_status(request: Request) -> dict[str, object]:
     }
 
 
+@router.get("/health")
+def health(request: Request, tenant_id: Owner) -> dict[str, object]:
+    """Service health summary for the monitoring dashboard."""
+    return _health_check(request)
+
+
 def _health_check(request: Request) -> dict[str, object]:
     settings = _settings(request)
     now = int(time.time())
@@ -2637,40 +2730,6 @@ def ai_spam_score(request: Request, workspace: Workspace, data: SendInput) -> di
     }
 
 
-@router.post("/tenants", status_code=201)
-def create_tenant(request: Request, data: NamedInput) -> dict[str, str]:
-    """Create a new tenant/workspace. Returns tenant_id."""
-    now = int(time.time())
-    tenant_id = str(uuid4())
-    with _db(request).transaction() as connection:
-        # Check if tenant already exists (by name uniqueness)
-        existing = connection.execute(
-            "SELECT id FROM tenants WHERE name = ?", (data.name,)
-        ).fetchone()
-        if existing:
-            raise HTTPException(409, "A tenant with this name already exists")
-        connection.execute(
-            "INSERT INTO tenants (id, name) VALUES (?, ?) ON CONFLICT(name) DO NOTHING",
-            (tenant_id, data.name),
-        )
-        # Set up default owner credentials
-        connection.execute(
-            "INSERT INTO owner_credentials (tenant_id, salt, password_hash) VALUES (?, ?, ?)",
-            (tenant_id, *new_password("Postline2024")),
-        )
-        record_audit(
-            connection,
-            tenant_id,
-            "owner",
-            "tenant.created",
-            "tenant",
-            tenant_id,
-            {"name": data.name},
-            now,
-        )
-    return {"id": tenant_id, "name": data.name}
-
-
 @router.post("/complaints")
 def receive_complaint(request: Request, data: ComplaintReport) -> dict[str, str]:
     """Receive abuse reports from Gmail Postmaster/SMTP Feedback Loop."""
@@ -3053,6 +3112,325 @@ def toggle_workflow(request: Request, tenant_id: Owner, workflow_id: str) -> dic
 def list_workflow_runs(request: Request, tenant_id: Owner) -> list[dict[str, object]]:
     with closing(_db(request).connect()) as connection:
         return [dict(row) for row in connection.execute("SELECT id, workflow_id, status, result, created_at FROM workflow_runs WHERE tenant_id=? ORDER BY created_at DESC, id DESC LIMIT 100", (tenant_id,))]
+
+
+# -----------------------------------------------------------------------------
+# Contacts / Audiences / Campaigns (ESP MVP)
+# -----------------------------------------------------------------------------
+
+def _contact_row(row: sqlite3.Row) -> dict[str, object]:
+    d = dict(row)
+    try:
+        d["attributes"] = json.loads(d.get("attributes") or "{}")
+    except Exception:
+        d["attributes"] = {}
+    return d
+
+
+@router.get("/contacts")
+def list_contacts(request: Request, tenant_id: Owner) -> list[dict[str, object]]:
+    with closing(_db(request).connect()) as connection:
+        rows = connection.execute(
+            "SELECT id, email, name, status, attributes, created_at, updated_at FROM contacts WHERE tenant_id=? ORDER BY updated_at DESC, id DESC LIMIT 500",
+            (tenant_id,),
+        ).fetchall()
+    return [_contact_row(r) for r in rows]
+
+
+@router.post("/contacts", status_code=201)
+def create_contact(request: Request, tenant_id: Owner, data: ContactInput) -> dict[str, object]:
+    now = int(time.time())
+    contact_id = str(uuid4())
+    attrs = json.dumps(data.attributes or {}, separators=(",", ":"), ensure_ascii=False)
+    with _db(request).transaction() as connection:
+        row = connection.execute("SELECT id FROM contacts WHERE tenant_id=? AND email=?", (tenant_id, data.email)).fetchone()
+        if row:
+            connection.execute(
+                "UPDATE contacts SET name=?, status=?, attributes=?, updated_at=? WHERE tenant_id=? AND email=?",
+                (data.name, data.status, attrs, now, tenant_id, data.email),
+            )
+            contact_id = row["id"]
+        else:
+            connection.execute(
+                "INSERT INTO contacts (id, tenant_id, email, name, status, attributes, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)",
+                (contact_id, tenant_id, data.email, data.name, data.status, attrs, now, now),
+            )
+        record_audit(connection, tenant_id, "owner", "contact.upserted", "contact", contact_id, {"email": data.email, "status": data.status}, now)
+        out = connection.execute("SELECT id, email, name, status, attributes, created_at, updated_at FROM contacts WHERE tenant_id=? AND id=?", (tenant_id, contact_id)).fetchone()
+    return _contact_row(out)
+
+
+@router.post("/contacts/import")
+def import_contacts(request: Request, tenant_id: Owner, data: ContactImportInput) -> dict[str, object]:
+    import csv, io
+    now = int(time.time())
+    created = updated = skipped = 0
+    audience_id = data.audience_id
+    with _db(request).transaction() as connection:
+        if audience_id:
+            aud = connection.execute("SELECT id FROM audiences WHERE tenant_id=? AND id=?", (tenant_id, audience_id)).fetchone()
+            if not aud:
+                raise HTTPException(404, "Audience not found")
+        reader = csv.DictReader(io.StringIO(data.csv_text))
+        for row in reader:
+            email = (row.get("email") or row.get("Email") or "").strip().lower()
+            if not email:
+                skipped += 1
+                continue
+            try:
+                email = normalize_mailbox(email).lower()
+            except Exception:
+                skipped += 1
+                continue
+            name = (row.get("name") or row.get("Name") or "").strip()[:120]
+            status = (row.get("status") or data.default_status).strip().lower()
+            if status not in ("subscribed", "unsubscribed", "bounced", "complained"):
+                status = data.default_status
+            existing = connection.execute("SELECT id FROM contacts WHERE tenant_id=? AND email=?", (tenant_id, email)).fetchone()
+            if existing:
+                connection.execute("UPDATE contacts SET name=COALESCE(NULLIF(?,''),name), status=?, updated_at=? WHERE tenant_id=? AND id=?",
+                                   (name, status, now, tenant_id, existing["id"]))
+                contact_id = existing["id"]
+                updated += 1
+            else:
+                contact_id = str(uuid4())
+                connection.execute(
+                    "INSERT INTO contacts (id, tenant_id, email, name, status, attributes, created_at, updated_at) VALUES (?,?,?,?,?,'{}',?,?)",
+                    (contact_id, tenant_id, email, name, status, now, now),
+                )
+                created += 1
+            if audience_id:
+                connection.execute(
+                    "INSERT INTO audience_members (tenant_id, audience_id, contact_id, added_at) VALUES (?,?,?,?) ON CONFLICT(audience_id, contact_id) DO NOTHING",
+                    (tenant_id, audience_id, contact_id, now),
+                )
+        record_audit(connection, tenant_id, "owner", "contacts.imported", "contact", audience_id, {"created": created, "updated": updated, "skipped": skipped}, now)
+    return {"created": created, "updated": updated, "skipped": skipped, "audience_id": audience_id}
+
+
+@router.get("/audiences")
+def list_audiences(request: Request, tenant_id: Owner) -> list[dict[str, object]]:
+    with closing(_db(request).connect()) as connection:
+        rows = connection.execute(
+            """
+            SELECT a.id,a.name,a.description,a.created_at,a.updated_at,
+                   COUNT(m.contact_id) AS member_count
+            FROM audiences a
+            LEFT JOIN audience_members m ON m.audience_id=a.id AND m.tenant_id=a.tenant_id
+            WHERE a.tenant_id=?
+            GROUP BY a.id
+            ORDER BY a.updated_at DESC, a.id DESC
+            LIMIT 200
+            """,
+            (tenant_id,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+@router.post("/audiences", status_code=201)
+def create_audience(request: Request, tenant_id: Owner, data: AudienceInput) -> dict[str, object]:
+    now = int(time.time())
+    audience_id = str(uuid4())
+    with _db(request).transaction() as connection:
+        exists = connection.execute("SELECT id FROM audiences WHERE tenant_id=? AND name=?", (tenant_id, data.name)).fetchone()
+        if exists:
+            raise HTTPException(409, "Audience name already exists")
+        connection.execute(
+            "INSERT INTO audiences (id, tenant_id, name, description, created_at, updated_at) VALUES (?,?,?,?,?,?)",
+            (audience_id, tenant_id, data.name, data.description, now, now),
+        )
+        record_audit(connection, tenant_id, "owner", "audience.created", "audience", audience_id, {"name": data.name}, now)
+        row = connection.execute("SELECT id,name,description,created_at,updated_at FROM audiences WHERE tenant_id=? AND id=?", (tenant_id, audience_id)).fetchone()
+    d = dict(row)
+    d["member_count"] = 0
+    return d
+
+
+@router.post("/audiences/{audience_id}/members", status_code=201)
+def add_audience_member(request: Request, tenant_id: Owner, audience_id: str, data: AudienceMemberInput) -> dict[str, object]:
+    now = int(time.time())
+    with _db(request).transaction() as connection:
+        aud = connection.execute("SELECT id FROM audiences WHERE tenant_id=? AND id=?", (tenant_id, audience_id)).fetchone()
+        if not aud:
+            raise HTTPException(404, "Audience not found")
+        contact = None
+        if data.contact_id:
+            contact = connection.execute("SELECT id,email,status FROM contacts WHERE tenant_id=? AND id=?", (tenant_id, data.contact_id)).fetchone()
+        if contact is None and data.email:
+            contact = connection.execute("SELECT id,email,status FROM contacts WHERE tenant_id=? AND email=?", (tenant_id, data.email)).fetchone()
+        if contact is None and data.email:
+            cid = str(uuid4())
+            connection.execute("INSERT INTO contacts (id,tenant_id,email,name,status,attributes,created_at,updated_at) VALUES (?,?,?,'','subscribed','{}',?,?)",
+                               (cid, tenant_id, data.email, now, now))
+            contact = connection.execute("SELECT id,email,status FROM contacts WHERE tenant_id=? AND id=?", (tenant_id, cid)).fetchone()
+        if contact is None:
+            raise HTTPException(404, "Contact not found")
+        connection.execute("INSERT INTO audience_members (tenant_id,audience_id,contact_id,added_at) VALUES (?,?,?,?) ON CONFLICT(audience_id,contact_id) DO NOTHING",
+                           (tenant_id, audience_id, contact["id"], now))
+        record_audit(connection, tenant_id, "owner", "audience.member_added", "audience", audience_id, {"contact_id": contact["id"]}, now)
+    return {"ok": True, "audience_id": audience_id, "contact_id": contact["id"]}
+
+
+@router.get("/audiences/{audience_id}/members")
+def list_audience_members(request: Request, tenant_id: Owner, audience_id: str) -> list[dict[str, object]]:
+    with closing(_db(request).connect()) as connection:
+        aud = connection.execute("SELECT id FROM audiences WHERE tenant_id=? AND id=?", (tenant_id, audience_id)).fetchone()
+        if not aud:
+            raise HTTPException(404, "Audience not found")
+        rows = connection.execute(
+            """SELECT c.id,c.email,c.name,c.status,m.added_at
+               FROM audience_members m JOIN contacts c ON c.id=m.contact_id AND c.tenant_id=m.tenant_id
+               WHERE m.tenant_id=? AND m.audience_id=?
+               ORDER BY m.added_at DESC LIMIT 1000""",
+            (tenant_id, audience_id),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+@router.get("/campaigns")
+def list_campaigns(request: Request, tenant_id: Owner) -> list[dict[str, object]]:
+    with closing(_db(request).connect()) as connection:
+        rows = connection.execute(
+            """SELECT c.*, 
+                      (SELECT COUNT(*) FROM campaign_messages cm WHERE cm.campaign_id=c.id) AS total_targets,
+                      (SELECT COUNT(*) FROM campaign_messages cm WHERE cm.campaign_id=c.id AND cm.status IN ('queued','sandboxed','submitted')) AS sent_count,
+                      (SELECT COUNT(*) FROM campaign_messages cm WHERE cm.campaign_id=c.id AND cm.status='failed') AS failed_count
+               FROM campaigns c WHERE c.tenant_id=? ORDER BY c.updated_at DESC, c.id DESC LIMIT 200""",
+            (tenant_id,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+@router.post("/campaigns", status_code=201)
+def create_campaign(request: Request, tenant_id: Owner, data: CampaignInput) -> dict[str, object]:
+    now = int(time.time())
+    campaign_id = str(uuid4())
+    with _db(request).transaction() as connection:
+        if data.audience_id:
+            aud = connection.execute("SELECT id FROM audiences WHERE tenant_id=? AND id=?", (tenant_id, data.audience_id)).fetchone()
+            if not aud:
+                raise HTTPException(404, "Audience not found")
+        if data.template_id:
+            tpl = connection.execute("SELECT id FROM templates WHERE tenant_id=? AND id=?", (tenant_id, data.template_id)).fetchone()
+            if not tpl:
+                raise HTTPException(404, "Template not found")
+        connection.execute(
+            """INSERT INTO campaigns (id,tenant_id,name,subject,from_email,reply_to,text_body,html_body,status,audience_id,template_id,scheduled_at,started_at,completed_at,created_at,updated_at)
+               VALUES (?,?,?,?,?,?,?,?, 'draft',?,?,NULL,NULL,NULL,?,?)""",
+            (campaign_id, tenant_id, data.name, data.subject, data.from_email, data.reply_to, data.text_body, data.html_body, data.audience_id, data.template_id, now, now),
+        )
+        record_audit(connection, tenant_id, "owner", "campaign.created", "campaign", campaign_id, {"name": data.name}, now)
+        row = connection.execute("SELECT * FROM campaigns WHERE tenant_id=? AND id=?", (tenant_id, campaign_id)).fetchone()
+    d = dict(row)
+    d["total_targets"] = 0
+    d["sent_count"] = 0
+    d["failed_count"] = 0
+    return d
+
+
+def _enqueue_campaign_messages(connection: sqlite3.Connection, tenant_id: str, campaign: sqlite3.Row) -> int:
+    audience_id = campaign["audience_id"]
+    if not audience_id:
+        return 0
+    rows = connection.execute(
+        """SELECT c.id as contact_id, c.email
+           FROM audience_members m JOIN contacts c ON c.id=m.contact_id AND c.tenant_id=m.tenant_id
+           WHERE m.tenant_id=? AND m.audience_id=? AND c.status='subscribed'""",
+        (tenant_id, audience_id),
+    ).fetchall()
+    now = int(time.time())
+    n = 0
+    for r in rows:
+        cm_id = str(uuid4())
+        try:
+            connection.execute(
+                """INSERT INTO campaign_messages (id,campaign_id,tenant_id,contact_id,message_id,recipient,status,error,created_at,updated_at)
+                   VALUES (?,?,?,?,NULL,?,'pending','',?,?)""",
+                (cm_id, campaign["id"], tenant_id, r["contact_id"], r["email"], now, now),
+            )
+            n += 1
+        except sqlite3.IntegrityError:
+            pass
+    return n
+
+
+@router.post("/campaigns/{campaign_id}/send")
+def send_campaign(request: Request, tenant_id: Owner, campaign_id: str, data: CampaignSendInput) -> dict[str, object]:
+    settings = _settings(request)
+    now = int(time.time())
+    sent = failed = skipped = 0
+    with _db(request).transaction() as connection:
+        campaign = connection.execute("SELECT * FROM campaigns WHERE tenant_id=? AND id=?", (tenant_id, campaign_id)).fetchone()
+        if not campaign:
+            raise HTTPException(404, "Campaign not found")
+        if not campaign["audience_id"]:
+            raise HTTPException(400, "Campaign has no audience")
+        _enqueue_campaign_messages(connection, tenant_id, campaign)
+        connection.execute("UPDATE campaigns SET status='sending', started_at=COALESCE(started_at,?), updated_at=? WHERE tenant_id=? AND id=?",
+                           (now, now, tenant_id, campaign_id))
+        targets = connection.execute(
+            """SELECT id, recipient, contact_id FROM campaign_messages
+               WHERE tenant_id=? AND campaign_id=? AND status='pending'
+               ORDER BY created_at ASC LIMIT ?""",
+            (tenant_id, campaign_id, data.limit),
+        ).fetchall()
+        for t in targets:
+            recipient = t["recipient"]
+            if is_suppressed(connection, tenant_id, recipient):
+                connection.execute("UPDATE campaign_messages SET status='skipped', error='suppressed', updated_at=? WHERE id=?", (now, t["id"]))
+                skipped += 1
+                continue
+            status = "sandboxed" if data.mode == "sandbox" else "queued"
+            try:
+                if data.mode == "live":
+                    _check_live(connection, settings, tenant_id, SendInput(sender=campaign["from_email"], recipient=recipient, subject=campaign["subject"], text=campaign["text_body"] or "(html campaign)", mode="live"), now)
+                recent_count, _oldest = connection.execute(
+                    "SELECT COUNT(*), MIN(created_at) FROM messages WHERE tenant_id = ? AND created_at > ?",
+                    (tenant_id, now - 60),
+                ).fetchone()
+                if recent_count >= settings.send_rate_limit:
+                    break
+                limit = settings.sandbox_monthly_limit if data.mode == "sandbox" else settings.live_monthly_limit
+                if limit == 0 or not connection.execute(
+                    "INSERT INTO monthly_usage (tenant_id, month, mode, used) VALUES (?, ?, ?, 1) "
+                    "ON CONFLICT(tenant_id, month, mode) DO UPDATE SET used = used + 1 WHERE used < ?",
+                    (tenant_id, _month(now), data.mode, limit),
+                ).rowcount:
+                    break
+                message_id = str(uuid4())
+                connection.execute(
+                    "INSERT INTO messages (id, tenant_id, sender, recipient, subject, text, status, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                    (message_id, tenant_id, campaign["from_email"], recipient, campaign["subject"], campaign["text_body"] or (campaign["html_body"][:500] if campaign["html_body"] else "(campaign)"), status, now, now),
+                )
+                connection.execute("UPDATE campaign_messages SET message_id=?, status=?, error='', updated_at=? WHERE id=?", (message_id, status, now, t["id"]))
+                sent += 1
+            except HTTPException as e:
+                connection.execute("UPDATE campaign_messages SET status='failed', error=?, updated_at=? WHERE id=?", (str(e.detail)[:300], now, t["id"]))
+                failed += 1
+            except Exception as e:
+                connection.execute("UPDATE campaign_messages SET status='failed', error=?, updated_at=? WHERE id=?", (str(e)[:300], now, t["id"]))
+                failed += 1
+        remaining = connection.execute("SELECT COUNT(*) FROM campaign_messages WHERE tenant_id=? AND campaign_id=? AND status='pending'", (tenant_id, campaign_id)).fetchone()[0]
+        final_status = 'sent' if remaining == 0 else 'sending'
+        connection.execute("UPDATE campaigns SET status=?, completed_at=?, updated_at=? WHERE tenant_id=? AND id=?",
+                           (final_status, now if remaining == 0 else None, now, tenant_id, campaign_id))
+        record_audit(connection, tenant_id, "owner", "campaign.sent", "campaign", campaign_id, {"mode": data.mode, "sent": sent, "failed": failed, "skipped": skipped, "remaining": remaining}, now)
+    return {"campaign_id": campaign_id, "sent": sent, "failed": failed, "skipped": skipped, "remaining": remaining, "mode": data.mode}
+
+
+@router.get("/campaigns/{campaign_id}")
+def get_campaign(request: Request, tenant_id: Owner, campaign_id: str) -> dict[str, object]:
+    with closing(_db(request).connect()) as connection:
+        row = connection.execute("SELECT * FROM campaigns WHERE tenant_id=? AND id=?", (tenant_id, campaign_id)).fetchone()
+        if not row:
+            raise HTTPException(404, "Campaign not found")
+        stats = connection.execute(
+            """SELECT status, COUNT(*) as n FROM campaign_messages WHERE tenant_id=? AND campaign_id=? GROUP BY status""",
+            (tenant_id, campaign_id),
+        ).fetchall()
+    d = dict(row)
+    d["stats"] = {r["status"]: r["n"] for r in stats}
+    return d
 
 
 async def validation_error(request: Request, exc: Exception) -> JSONResponse:

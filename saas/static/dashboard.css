@@ -113,6 +113,12 @@ body {
   width: 100%;
   height: 100%;
 }
+.vector-hero .vector-hero-tail {
+  top: auto;
+  bottom: 0;
+  height: auto;
+  pointer-events: none;
+}
 
 /* ============ FOCUS & ACCESSIBILITY ============ */
 *, *::before, *::after { box-sizing: border-box; }

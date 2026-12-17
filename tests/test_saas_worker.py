@@ -52,7 +52,7 @@ class WorkerTest(unittest.TestCase):
             )""")
             for tenant in ("a", "b"):
                 conn.execute(
-                    "INSERT INTO tenants VALUES (?, ?, ?)",
+                    "INSERT INTO tenants (id, name, email) VALUES (?, ?, ?)",
                     (tenant, tenant, f"{tenant}@example.test"),
                 )
                 conn.execute(

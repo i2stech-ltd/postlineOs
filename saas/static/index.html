@@ -9,10 +9,6 @@
   <link rel="icon" href="/assets/saas/logo.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/assets/saas/dashboard.css">
   <script src="/assets/saas/dashboard.js" defer></script>
-  <!-- Google Fonts: Inter + Space Grotesk for vector-inspired typography -->
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
 </head>
 <body>
   <!-- Vector-gradient background hero for auth/wait states -->
@@ -20,7 +16,7 @@
     <svg viewBox="0 0 1440 320" preserveAspectRatio="none">
       <path fill="#0a0f1a" fill-opacity="1" d="M0,272L48,256L96,272L144,288L192,256L240,272L288,288L336,272L384,256L432,292L480,272L528,288L576,272L624,288L672,272L720,288L768,272L816,300L864,288L912,288L960,272L1008,288L1056,272L1104,288L1152,272L1200,288L1248,272L1296,288L1344,272L1392,288L1440,320L0,320Z" />
     </svg>
-    <svg viewBox="0 0 1440 100" preserveAspectRatio="none" style="position:absolute; bottom:0; width:100%; pointer-events:none;">
+    <svg class="vector-hero-tail" viewBox="0 0 1440 100" preserveAspectRatio="none">
       <path fill="#17252d" fill-opacity="0.8" d="M0,96L48,64L96,96L144,64L192,96L240,64L288,96L336,64L384,96L432,64L480,96L528,64L576,96L624,64L672,96L720,64L768,96L816,64L864,96L912,64L960,96L1008,64L1056,96L1104,64L1152,96L1200,64L1248,96L1296,64L1344,96L1392,64L1440,96L0,96Z" />
     </svg>
   </div>
@@ -124,6 +120,9 @@
         <a href="#domains">Domains</a>
         <a href="#send">Send test</a>
         <a href="#history">History</a>
+        <a href="#contacts">Contacts</a>
+        <a href="#audiences">Audiences</a>
+        <a href="#campaigns">Campaigns</a>
         <a href="#suppressions">Suppressions</a>
         <a href="#webhooks">Webhooks</a>
         <a href="#ai">AI Studio</a>
@@ -308,6 +307,107 @@
             <thead><tr><th scope="col">Message</th><th scope="col">Sender</th><th scope="col">Recipient</th><th scope="col">Status</th><th scope="col">Created (local time)</th></tr></thead>
             <tbody id="history-list"></tbody>
           </table>
+        </div>
+      </section>
+
+      <section id="contacts" class="workspace-section" aria-labelledby="contacts-title" tabindex="-1">
+        <header class="section-heading"><p class="eyebrow">04A / Audience data</p><h2 id="contacts-title">Contacts</h2><p>Manage contacts for campaigns. Import CSV (`email,name,status`) or add single contacts. Unsubscribed/suppressed contacts are protected.</p></header>
+        <div class="section-grid">
+          <div class="records">
+            <h3>Contacts</h3>
+            <p id="contacts-status" class="notice" role="status"></p>
+            <div class="table-wrap" role="region" aria-label="Contacts table" tabindex="0">
+              <table><thead><tr><th scope="col">Email</th><th scope="col">Name</th><th scope="col">Status</th><th scope="col">Updated</th></tr></thead><tbody id="contacts-list"></tbody></table>
+            </div>
+          </div>
+          <div class="domain-panels">
+            <form id="contact-form" class="form-panel" method="post" autocomplete="off" aria-labelledby="contact-form-title">
+              <h3 id="contact-form-title">Add / update contact</h3>
+              <fieldset class="fields" aria-label="Contact details">
+                <label>Email<input name="email" type="email" maxlength="254" required></label>
+                <label>Name<input name="name" type="text" maxlength="120"></label>
+                <label>Status<select name="status"><option value="subscribed">subscribed</option><option value="unsubscribed">unsubscribed</option></select></label>
+                <button type="submit" class="button primary">Save contact</button>
+              </fieldset>
+              <p id="contact-action-status" class="notice" role="status"></p>
+            </form>
+            <form id="contacts-import-form" class="form-panel" method="post" autocomplete="off" aria-labelledby="contacts-import-title">
+              <h3 id="contacts-import-title">Import CSV</h3>
+              <fieldset class="fields" aria-label="CSV import">
+                <label>CSV (headers: email,name,status)<textarea name="csv_text" rows="6" placeholder="email,name,status&#10;user@YOUR_DOMAIN,Jane,subscribed" required></textarea></label>
+                <label>Audience ID (optional)<input name="audience_id" type="text" maxlength="64" placeholder="Paste audience id to auto-add"></label>
+                <button type="submit" class="button secondary">Import contacts</button>
+              </fieldset>
+              <p id="contacts-import-status" class="notice" role="status"></p>
+            </form>
+          </div>
+        </div>
+      </section>
+
+      <section id="audiences" class="workspace-section" aria-labelledby="audiences-title" tabindex="-1">
+        <header class="section-heading"><p class="eyebrow">04B / Segments</p><h2 id="audiences-title">Audiences</h2><p>Create audiences (lists/segments) and attach contacts. Campaigns send to an audience.</p></header>
+        <div class="section-grid">
+          <div class="records">
+            <h3>Audiences</h3>
+            <p id="audiences-status" class="notice" role="status"></p>
+            <ul id="audiences-list" class="record-list" aria-label="Audiences"></ul>
+          </div>
+          <div class="domain-panels">
+            <form id="audience-form" class="form-panel" method="post" autocomplete="off" aria-labelledby="audience-form-title">
+              <h3 id="audience-form-title">Create audience</h3>
+              <fieldset class="fields">
+                <label>Name<input name="name" type="text" maxlength="120" required></label>
+                <label>Description<input name="description" type="text" maxlength="500"></label>
+                <button type="submit" class="button primary">Create audience</button>
+              </fieldset>
+              <p id="audience-action-status" class="notice" role="status"></p>
+            </form>
+            <form id="audience-member-form" class="form-panel" method="post" autocomplete="off" aria-labelledby="audience-member-title">
+              <h3 id="audience-member-title">Add contact to audience</h3>
+              <fieldset class="fields">
+                <label>Audience ID<input name="audience_id" type="text" maxlength="64" required></label>
+                <label>Contact email<input name="email" type="email" maxlength="254" required></label>
+                <button type="submit" class="button secondary">Add member</button>
+              </fieldset>
+              <p id="audience-member-status" class="notice" role="status"></p>
+            </form>
+          </div>
+        </div>
+      </section>
+
+      <section id="campaigns" class="workspace-section" aria-labelledby="campaigns-title" tabindex="-1">
+        <header class="section-heading"><p class="eyebrow">04C / Campaigns</p><h2 id="campaigns-title">Campaigns</h2><p>Create and send campaigns to an audience. Use sandbox first, then live when domain/readiness gates pass.</p></header>
+        <div class="section-grid">
+          <div class="records">
+            <h3>Campaigns</h3>
+            <p id="campaigns-status" class="notice" role="status"></p>
+            <ul id="campaigns-list" class="record-list" aria-label="Campaigns"></ul>
+          </div>
+          <div class="domain-panels">
+            <form id="campaign-form" class="form-panel" method="post" autocomplete="off" aria-labelledby="campaign-form-title">
+              <h3 id="campaign-form-title">Create campaign</h3>
+              <fieldset class="fields">
+                <label>Name<input name="name" type="text" maxlength="120" required></label>
+                <label>From email<input name="from_email" type="email" maxlength="254" placeholder="postmaster@YOUR_DOMAIN" required></label>
+                <label>Audience ID<input name="audience_id" type="text" maxlength="64" required></label>
+                <label>Subject<input name="subject" type="text" maxlength="200" required></label>
+                <label>Text body<textarea name="text_body" rows="5" required></textarea></label>
+                <label>HTML body (optional)<textarea name="html_body" rows="4"></textarea></label>
+                <button type="submit" class="button primary">Create campaign</button>
+              </fieldset>
+              <p id="campaign-action-status" class="notice" role="status"></p>
+            </form>
+            <form id="campaign-send-form" class="form-panel" method="post" autocomplete="off" aria-labelledby="campaign-send-title">
+              <h3 id="campaign-send-title">Send campaign</h3>
+              <fieldset class="fields">
+                <label>Campaign ID<input name="campaign_id" type="text" maxlength="64" required></label>
+                <label>Mode<select name="mode"><option value="sandbox">sandbox</option><option value="live">live</option></select></label>
+                <label>Batch limit<input name="limit" type="number" min="1" max="5000" value="100"></label>
+                <button type="submit" class="button secondary">Send campaign batch</button>
+              </fieldset>
+              <p id="campaign-send-status" class="notice" role="status"></p>
+            </form>
+          </div>
         </div>
       </section>
 

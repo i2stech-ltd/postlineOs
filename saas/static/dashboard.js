@@ -105,6 +105,8 @@ const loaded = new Set();
 function current(signal) {
   return signal === session.signal && !signal.aborted;
 }
+
+function node(tag, text, className) {
   const element = document.createElement(tag);
   if (text !== undefined) element.textContent = text;
   if (className) element.className = className;
@@ -214,7 +216,7 @@ async function bootstrap(afterAuth = '') {
       }
 
       // Load all data sections - REAL API calls
-      const scopes = ['keys', 'domains', 'messages', 'suppressions', 'webhooks', 'ai', 'aiRuns', 'workflows', 'workflowRuns', 'setup', 'timeline', 'audit', 'stats', 'health'];
+      const scopes = ['keys', 'domains', 'messages', 'contacts', 'audiences', 'campaigns', 'suppressions', 'webhooks', 'ai', 'aiRuns', 'workflows', 'workflowRuns', 'setup', 'timeline', 'audit', 'stats', 'health'];
       for (const scope of scopes) {
         void read(scope);
       }
@@ -225,23 +227,6 @@ async function bootstrap(afterAuth = '') {
       // Pre-fill the email in the form
       $('verify-email').value = account.email || '';
       $('verify-email').focus();
-    }
-
-    // Handle billing status query params
-    const billing = new URLSearchParams(location.search).get('billing');
-    if (billing === 'return' || billing === 'cancel') {
-      notice('billing-status', 'Subscription status reflects the latest confirmation from Stripe. Refresh data if it hasn\'t updated yet.');
-    }
-
-    // Load all data sections - REAL API calls
-    const scopes = ['keys', 'domains', 'messages', 'suppressions', 'webhooks', 'ai', 'aiRuns', 'workflows', 'workflowRuns', 'setup', 'timeline', 'audit', 'stats', 'health'];
-    for (const scope of scopes) {
-      void read(scope);
-    }
-
-    // Check for billing return/cancel
-    if (billing === 'return' || billing === 'cancel') {
-      notice('billing-status', 'Subscription status reflects the latest confirmation from Stripe. Refresh data if it hasn\'t updated yet.');
     }
 
   } catch (error) {
@@ -466,9 +451,9 @@ const resources = {
       $('account-name').dataset.tenant = currentTenantId || '';
 
       // Tenant selector change handler
-      const tenantSelector = $('tenant-selector');
-      if (tenantSelector) {
-        tenantSelector.addEventListener('change', (e) => {
+      const tenantSelectEl = $('tenant-selector');
+      if (tenantSelectEl) {
+        tenantSelectEl.addEventListener('change', (e) => {
           const selectedId = e.target.value;
           if (selectedId && selectedId !== currentTenantId) {
             // In a full implementation, this would switch to the selected tenant
@@ -696,6 +681,65 @@ const resources = {
       }
       notice('health-status', data.status === 'ok' ? 'Core services are reachable.' : 'Some services need attention.', data.status === 'ok' ? 'success' : 'error');
     }
+  },
+  contacts: {
+    label: 'contacts',
+    status: 'contacts-status',
+    draw: (items) => {
+      const body = $('contacts-list'); body.replaceChildren();
+      for (const c of items || []) {
+        const tr = node('tr');
+        tr.append(node('td', c.email || ''), node('td', c.name || ''), node('td', c.status || ''), node('td', formatTime(c.updated_at)));
+        body.append(tr);
+      }
+      if (!items || !items.length) notice('contacts-status', 'No contacts yet. Add one or import CSV.');
+    },
+    empty: 'No contacts yet.'
+  },
+  audiences: {
+    label: 'audiences',
+    status: 'audiences-status',
+    draw: (items) => {
+      const list = $('audiences-list'); list.replaceChildren();
+      for (const a of items || []) {
+        const li = node('li');
+        const top = node('div', undefined, 'record-top');
+        const title = node('div', undefined, 'record-title');
+        title.append(node('strong', a.name || 'Audience'));
+        title.append(node('small', `ID: ${a.id} • ${a.member_count || 0} members`));
+        top.append(title);
+        top.append(node('span', `${a.member_count || 0}`, 'badge'));
+        li.append(top);
+        if (a.description) li.append(node('small', a.description));
+        list.append(li);
+      }
+      if (!items || !items.length) notice('audiences-status', 'No audiences yet.');
+    },
+    empty: 'No audiences yet.'
+  },
+  campaigns: {
+    label: 'campaigns',
+    status: 'campaigns-status',
+    draw: (items) => {
+      const list = $('campaigns-list'); list.replaceChildren();
+      for (const c of items || []) {
+        const li = node('li');
+        const top = node('div', undefined, 'record-top');
+        const title = node('div', undefined, 'record-title');
+        title.append(node('strong', c.name || 'Campaign'));
+        title.append(node('small', `ID: ${c.id} • audience: ${c.audience_id || '-'}`));
+        top.append(title);
+        const badge = node('span', c.status || 'draft', 'badge');
+        if (['sent','sandboxed','submitted'].includes(String(c.status))) badge.dataset.tone='success';
+        if (['failed'].includes(String(c.status))) badge.dataset.tone='error';
+        top.append(badge);
+        li.append(top);
+        li.append(node('small', `Targets ${c.total_targets||0} • Sent ${c.sent_count||0} • Failed ${c.failed_count||0}`));
+        list.append(li);
+      }
+      if (!items || !items.length) notice('campaigns-status', 'No campaigns yet.');
+    },
+    empty: 'No campaigns yet.'
   },
   workflows: {
     label: 'workflows',
@@ -944,6 +988,9 @@ async function read(scope) {
       case 'workflowRuns': path = '/v1/workflows/runs'; break;
       case 'setup': path = '/v1/setup/status'; break;
       case 'timeline': path = '/v1/timeline'; break;
+      case 'contacts': path = '/v1/contacts'; break;
+      case 'audiences': path = '/v1/audiences'; break;
+      case 'campaigns': path = '/v1/campaigns'; break;
       default: path = `/v1/${scope}`;
     }
 
@@ -1167,6 +1214,88 @@ onSubmit('sandbox-form', (form) => {
 // SUPPRESSION FORM
 // =============================================================================
 
+onSubmit('contact-form', (form) => {
+  const body = {
+    email: submitValue(form,'email').trim(),
+    name: submitValue(form,'name').trim(),
+    status: submitValue(form,'status').trim() || 'subscribed',
+    attributes: {}
+  };
+  void run('contacts', 'contact-action-status', 'Saving contact.', (d) => d?.detail || 'Could not save contact.', async (signal) => {
+    await request('/v1/contacts', signal, { method:'POST', body });
+    if (!current(signal)) return;
+    form.reset();
+    notice('contact-action-status', 'Contact saved.', 'success');
+    await read('contacts');
+    await read('audit');
+  });
+});
+
+onSubmit('contacts-import-form', (form) => {
+  const body = { csv_text: form.elements.namedItem('csv_text').value, default_status: 'subscribed' };
+  const aid = submitValue(form,'audience_id').trim();
+  if (aid) body.audience_id = aid;
+  void run('contacts', 'contacts-import-status', 'Importing contacts.', (d) => d?.detail || 'Import failed.', async (signal) => {
+    const r = await request('/v1/contacts/import', signal, { method:'POST', body });
+    if (!current(signal)) return;
+    notice('contacts-import-status', `Imported: ${r.created} created, ${r.updated} updated, ${r.skipped} skipped.`, 'success');
+    await Promise.all([read('contacts'), read('audiences'), read('audit')]);
+  });
+});
+
+onSubmit('audience-form', (form) => {
+  const body = { name: submitValue(form,'name').trim(), description: submitValue(form,'description').trim() };
+  void run('audiences', 'audience-action-status', 'Creating audience.', (d) => d?.detail || 'Could not create audience.', async (signal) => {
+    const r = await request('/v1/audiences', signal, { method:'POST', body });
+    if (!current(signal)) return;
+    form.reset();
+    notice('audience-action-status', `Audience created. ID: ${r.id}`, 'success');
+    await read('audiences'); await read('audit');
+  });
+});
+
+onSubmit('audience-member-form', (form) => {
+  const audience_id = submitValue(form,'audience_id').trim();
+  const body = { email: submitValue(form,'email').trim(), contact_id: '' };
+  void run('audiences', 'audience-member-status', 'Adding member.', (d) => d?.detail || 'Could not add member.', async (signal) => {
+    await request(`/v1/audiences/${encodeURIComponent(audience_id)}/members`, signal, { method:'POST', body });
+    if (!current(signal)) return;
+    form.reset();
+    notice('audience-member-status', 'Contact added to audience.', 'success');
+    await Promise.all([read('audiences'), read('contacts'), read('audit')]);
+  });
+});
+
+onSubmit('campaign-form', (form) => {
+  const body = {
+    name: submitValue(form,'name').trim(),
+    from_email: submitValue(form,'from_email').trim(),
+    audience_id: submitValue(form,'audience_id').trim(),
+    subject: submitValue(form,'subject').trim(),
+    text_body: form.elements.namedItem('text_body').value,
+    html_body: form.elements.namedItem('html_body').value || '',
+    reply_to: '',
+    mode: 'sandbox'
+  };
+  void run('campaigns', 'campaign-action-status', 'Creating campaign.', (d) => d?.detail || 'Could not create campaign.', async (signal) => {
+    const r = await request('/v1/campaigns', signal, { method:'POST', body });
+    if (!current(signal)) return;
+    notice('campaign-action-status', `Campaign created. ID: ${r.id}`, 'success');
+    await read('campaigns'); await read('audit');
+  });
+});
+
+onSubmit('campaign-send-form', (form) => {
+  const campaign_id = submitValue(form,'campaign_id').trim();
+  const body = { mode: submitValue(form,'mode').trim() || 'sandbox', limit: Number(submitValue(form,'limit') || 100) };
+  void run('campaigns', 'campaign-send-status', 'Sending campaign batch.', (d) => d?.detail || 'Campaign send failed.', async (signal) => {
+    const r = await request(`/v1/campaigns/${encodeURIComponent(campaign_id)}/send`, signal, { method:'POST', body });
+    if (!current(signal)) return;
+    notice('campaign-send-status', `Campaign ${r.mode}: sent ${r.sent}, failed ${r.failed}, skipped ${r.skipped}, remaining ${r.remaining}.`, r.failed ? 'error' : 'success');
+    await Promise.all([read('campaigns'), read('messages'), read('timeline'), read('audit')]);
+  });
+});
+
 onSubmit('suppression-form', (form) => {
   const email = submitValue(form, 'email').trim();
   if (!isValidEmail(email)) return notice('suppression-action-status', 'Enter a valid email address (e.g., user@domain).', 'error');
@@ -1193,7 +1322,7 @@ function handleComplaint(email) {
   void run('suppressions', 'suppression-action-status', `Suppressing reported spam: ${email}…`, () => 'Could not suppress reported email.', async (signal) => {
     const pending = request('/v1/complaints', signal, { method: 'POST', body: { complainant_email: '', complainant_domain: '', recipient: email, signal_type: 'postmaster', timestamp: Math.floor(Date.now() / 1000) } });
     if (!current(signal)) return;
-    notice('suppression-action-status', `Email ${email} suppressed due to spam complaint.', 'success');
+    notice('suppression-action-status', `Email ${email} suppressed due to spam complaint.`, 'success');
     await read('suppressions');
     toast(` ${email} added to suppression list due to spam complaint.`, 'error');
   });
@@ -1824,9 +1953,6 @@ function handleWarmupSchedule() {
 // =============================================================================
 // START THE APPLICATION
 // =============================================================================
-
-// Start by checking for existing session
-bootstrap();
 
 // Start by checking for existing session
 bootstrap();
