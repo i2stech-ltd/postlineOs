@@ -1,14 +1,16 @@
 # POSTLINE OS: Operations Manual
 
-## Table of Contents
-1. [Quick Start](#quick-start)
-2. [Prerequisites](#prerequisites)
-3. [Installation](#installation)
-4. [First-Time Setup](#first-time-setup)
-5. [Daily Operations](#daily-operations)
-6. [Cloudflare DNS Bootstrap](#cloudflare-dns-bootstrap)
-7. [Troubleshooting](#troubleshooting)
-8. [FAQ](#faq)
+<div align="center">
+  <a href="https://github.com/i2stech-ltd/postlineOs">
+    <img src="https://raw.githubusercontent.com/i2stech-ltd/postlineOs/main/saas/static/logo.svg" alt="POSTLINE OS Logo" height="60"/>
+  </a>
+  <h2 style="margin:10px 0 5px 0; color:#9b391f;">Operations Manual</h2>
+  <p style="color:#6b7280; margin-bottom:5px; font-size:0.85rem;">Comprehensive end-to-end guide for deployment, configuration, and daily operations</p>
+</div>
+
+<div align="center">
+  <sub>Full ownership. Fixed cost. Adaptive deliverability. Zero stubs. 100% functional logic.</sub>
+</div>
 
 ---
 
@@ -377,7 +379,15 @@ systemctl restart postline-os.service
 
 ## 👥 Project By
 
-**[@i2stech-ltd](https://github.com/i2stech-ltd)** & **[@C0sm0s](https://github.com/C0sm0s)**
+<div style="text-align:center; margin:20px 0;">
+  <a href="https://github.com/i2stech-ltd">
+    <img src="https://img.shields.io/badge/@i2stech--lt- GitHub-181717?style=for-the-badge&logo=github&logoColor=white" alt="@i2stech-ltd"/>
+  </a>
+  <span style="margin:0 10px; font-size:0.8rem; color:6b7280;">&nbsp;|&nbsp;</span>
+  <a href="https://github.com/C0sm0s">
+    <img src="https://img.shields.io/badge/C0sm0s- GitHub-181717?style=for-the-badge&logo=github&logoColor=white" alt="@C0sm0s"/>
+  </a>
+</div>
 
 ---
 
@@ -387,11 +397,11 @@ systemctl restart postline-os.service
 - [Turnkey Deploy Script](deploy-postline-os.sh)
 - [CI/CD Pipeline](.github/workflows/)
 - [Production Checklist](Production%20Env%20Checklist)
-- [Issues](https://github.com/i2stech-ldt/postlineOs/issues)
+- [Issues](https://github.com/i2stech-ltd/postlineOs/issues)
 - [Report](https://github.com/i2stech-ltd/postlineOs/issues/new?template=report.md)
 
 ---
 
-*"Full ownership. Fixed cost. Adaptive deliverability. Zero stubs. 100% functional logic."*
-
----
+<div align="center">
+  *"Full ownership. Fixed cost. Adaptive deliverability. Zero stubs. 100% functional logic."*
+</div>
