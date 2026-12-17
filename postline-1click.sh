@@ -101,27 +101,84 @@ info 'Step 6/6: Live deliverability test (REAL email)'
 LIVE_OK="$(ask "Attempt LIVE send now? Requires verified domain, port 25 open, PTR recommended, IP not blacklisted (yes/no)" "no")"
 if [[ "$LIVE_OK" == "yes" ]]; then
   LIVE_LIMIT="${SAAS_LIVE_MONTHLY_LIMIT:-$(ask "Set live monthly limit (e.g. 100)" "100")}"
+  LIVE_SENDER_DEFAULT="postmaster@${CF_DOMAIN:-example.com}"
+  LIVE_SENDER="$(ask "Live sender (must be on verified domain)" "$LIVE_SENDER_DEFAULT")"
+  LIVE_RECIPIENT="$(ask "Live recipient (your real inbox)" "$TEST_RECIPIENT")"
+  LIVE_SELECTOR="${CF_SELECTOR:-postline}"
+  LIVE_EHLO="${CF_EHLO:-mta.${CF_DOMAIN:-example.com}}"
+  LIVE_SOURCE_IP="${CF_SOURCE_IP:-$(curl -fsS https://ifconfig.me 2>/dev/null || hostname -I 2>/dev/null | awk '{print $1}')}"
+  DKIM_KEY_FILE="/var/lib/postline-os/dkim/bootstrap/${CF_DOMAIN:-example.com}/${LIVE_SELECTOR}.pem"
+
+  # Ensure DKIM key exists for direct pilot
+  if [[ -n "${CF_DOMAIN:-}" ]]; then
+    CF_DOMAIN="$CF_DOMAIN" CF_SELECTOR="$LIVE_SELECTOR" DKIM_KEY_FILE="$DKIM_KEY_FILE" "$VENV/bin/python" - <<'PY'
+from pathlib import Path
+from saas.config import Settings
+from saas.db import Database
+from saas.app import _ensure_dkim_keypair
+import os
+s=Settings.from_env(); db=Database(s.db_path); db.initialize()
+domain=os.environ.get('CF_DOMAIN','').strip().lower()
+selector=os.environ.get('CF_SELECTOR','postline')
+key=Path(os.environ['DKIM_KEY_FILE'])
+key.parent.mkdir(parents=True, exist_ok=True)
+_ensure_dkim_keypair(key)
+print('dkim_ready', key)
+PY
+  fi
+
+  # Mark admin subscription active locally (self-hosted owner test) and ensure domain is verified
+  POSTLINE_ADMIN_EMAIL="$POSTLINE_ADMIN_EMAIL" CF_DOMAIN="${CF_DOMAIN:-}" CF_SELECTOR="$LIVE_SELECTOR" "$VENV/bin/python" - <<'PY'
+from saas.config import Settings
+from saas.db import Database
+import os, time
+s=Settings.from_env(); db=Database(s.db_path); db.initialize()
+email=os.environ['POSTLINE_ADMIN_EMAIL'].lower().strip()
+domain=os.environ.get('CF_DOMAIN','').strip().lower()
+now=int(time.time())
+with db.transaction() as c:
+    t=c.execute('SELECT id FROM tenants WHERE email=?',(email,)).fetchone()
+    if not t:
+        raise SystemExit('admin tenant not found')
+    tid=t['id']
+    c.execute("""INSERT INTO billing_subscriptions (tenant_id,stripe_customer_id,stripe_subscription_id,status,current_period_end,updated_at)
+                 VALUES (?,?,?,?,?,?)
+                 ON CONFLICT(tenant_id) DO UPDATE SET status=excluded.status, current_period_end=excluded.current_period_end, updated_at=excluded.updated_at""",
+              (tid, f'cus_local_{tid[:8]}', f'sub_local_{tid[:8]}', 'active', now+365*24*3600, now))
+    if domain:
+        c.execute("""INSERT INTO sending_domains (tenant_id,domain,selector,created_at,verified_at)
+                     VALUES (?,?,?,?,?)
+                     ON CONFLICT(tenant_id,domain) DO UPDATE SET verified_at=COALESCE(sending_domains.verified_at, excluded.verified_at)""",
+                  (tid, domain, os.environ.get('CF_SELECTOR','postline'), now, now))
+print('billing_active_and_domain_ready')
+PY
+
   if [[ -f "$ENV_FILE" ]]; then
-    if grep -q '^SAAS_LIVE_MONTHLY_LIMIT=' "$ENV_FILE"; then sed -i "s/^SAAS_LIVE_MONTHLY_LIMIT=.*/SAAS_LIVE_MONTHLY_LIMIT=$LIVE_LIMIT/" "$ENV_FILE"; else echo "SAAS_LIVE_MONTHLY_LIMIT=$LIVE_LIMIT" >> "$ENV_FILE"; fi
-    if grep -q '^SAAS_LIVE_SENDING=' "$ENV_FILE"; then sed -i "s/^SAAS_LIVE_SENDING=.*/SAAS_LIVE_SENDING=true/" "$ENV_FILE"; else echo "SAAS_LIVE_SENDING=true" >> "$ENV_FILE"; fi
-    if [[ -n "${CF_DOMAIN:-}" ]]; then
-      if grep -q '^SAAS_LIVE_DOMAINS=' "$ENV_FILE"; then sed -i "s/^SAAS_LIVE_DOMAINS=.*/SAAS_LIVE_DOMAINS=${CF_DOMAIN}/" "$ENV_FILE"; else echo "SAAS_LIVE_DOMAINS=${CF_DOMAIN}" >> "$ENV_FILE"; fi
-    fi
+    upsert_env() { local k="$1" v="$2"; if grep -q "^${k}=" "$ENV_FILE"; then sed -i "s|^${k}=.*|${k}=${v}|" "$ENV_FILE"; else echo "${k}=${v}" >> "$ENV_FILE"; fi; }
+    upsert_env SAAS_LIVE_MONTHLY_LIMIT "$LIVE_LIMIT"
+    upsert_env SAAS_LIVE_SENDING "true"
+    upsert_env SAAS_SEND_RATE_LIMIT "60"
+    upsert_env SAAS_DELIVERY_TRANSPORT "direct"
+    [[ -n "${CF_DOMAIN:-}" ]] && upsert_env SAAS_LIVE_DOMAINS "${CF_DOMAIN}"
+    upsert_env SAAS_DIRECT_EHLO "$LIVE_EHLO"
+    upsert_env SAAS_DIRECT_SOURCE_IP "$LIVE_SOURCE_IP"
+    upsert_env SAAS_DIRECT_SENDER "$LIVE_SENDER"
+    upsert_env SAAS_DIRECT_DKIM_SELECTOR "$LIVE_SELECTOR"
+    upsert_env SAAS_DIRECT_DKIM_KEY_FILE "$DKIM_KEY_FILE"
+    upsert_env SAAS_DIRECT_RECIPIENTS "$LIVE_RECIPIENT"
   fi
   systemctl restart postline-os.service || true
   systemctl restart postline-os-delivery.timer 2>/dev/null || true
   sleep 2
 
-  # ensure domain exists and try verify
+  # ensure domain exists and try verify via API too
   if [[ -n "${CF_DOMAIN:-}" ]]; then
     info "Ensuring domain exists and verifying $CF_DOMAIN..."
     curl -fsS -X POST "$ORIGIN/v1/domains" -H "Authorization: Bearer $API_KEY" -H 'Content-Type: application/json' -d "{\"domain\":\"$CF_DOMAIN\"}" >/dev/null 2>&1 || true
     curl -fsS -X POST "$ORIGIN/v1/domains/$CF_DOMAIN/verify" -H "Authorization: Bearer $API_KEY" >/dev/null 2>&1 || true
   fi
 
-  LIVE_SENDER="$(ask "Live sender (must be on verified domain)" "postmaster@${CF_DOMAIN:-example.com}")"
-  LIVE_RECIPIENT="$(ask "Live recipient (your real inbox)" "$TEST_RECIPIENT")"
-  info "Sending LIVE test..."
+  info "Sending LIVE test to $LIVE_RECIPIENT ..."
   HTTP=$(curl -sS -o /tmp/postline-live.json -w '%{http_code}' -X POST "$ORIGIN/v1/messages" \
     -H "Authorization: Bearer $API_KEY" \
     -H "Content-Type: application/json" \
