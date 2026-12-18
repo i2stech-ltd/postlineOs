@@ -1,2 +1,3 @@
 /deploy-saas.sh text eol=lf
+/deploy-postline-os.sh text eol=lf
 /tests/test_deploy_saas.sh text eol=lf

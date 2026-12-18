@@ -112,6 +112,7 @@ class _Record:
     name: str
     content: str
     txt_policy: re.Pattern[bytes] | None = None
+    priority: int = _MX_PRIORITY
 
     def payload(self) -> dict[str, object]:
         content = self.content
@@ -129,7 +130,7 @@ class _Record:
         if self.kind == "A":
             record["proxied"] = False
         if self.kind == "MX":
-            record["priority"] = _MX_PRIORITY
+            record["priority"] = self.priority
         return record
 
     def matches(self, record: dict[str, object], content: str) -> bool:
@@ -143,7 +144,7 @@ class _Record:
             )
         if self.kind == "MX":
             return (
-                record.get("priority") == _MX_PRIORITY
+                record.get("priority") == self.priority
                 and content.lower().removesuffix(".") == self.content
             )
         return _txt_bytes(content) == self.content.encode("ascii")
@@ -369,12 +370,21 @@ def provision_dns(
     source_ip: str,
     selector: str,
     dkim_txt: str,
-    inbound_mx: str,
+    inbound_mx: str | None,
     cf_token: str = "",
     cf_global_key: str = "",
     cf_email: str = "",
-) -> None:
-    domain, mx, source = _route_inputs(sender_domain, inbound_mx, source_ip)
+) -> str:
+    if inbound_mx is None:
+        try:
+            domain, source = _hostname(sender_domain), _public_ip(source_ip)
+        except ValueError:
+            raise PilotDNSError(
+                "Enter a valid sender hostname and a public source IPv4 address"
+            ) from None
+        mx = ""
+    else:
+        domain, mx, source = _route_inputs(sender_domain, inbound_mx, source_ip)
     if not _ZONE_ID.fullmatch(zone_id):
         raise PilotDNSError("Enter a valid Cloudflare zone ID")
     try:
@@ -414,18 +424,42 @@ def provision_dns(
         )
 
     path = zone_path + "/dns_records"
+    priority = _MX_PRIORITY
+    if inbound_mx is None:
+        existing = [
+            record
+            for record in _record_list(path, auth, domain)
+            if record["type"] == "MX"
+        ]
+        if len(existing) != 1:
+            raise PilotDNSError(
+                f"No single existing return MX at {domain}; set POSTLINE_RETURN_MX to an authorized inbound host"
+            )
+        content, preference = existing[0]["content"], existing[0].get("priority")
+        if (
+            not isinstance(content, str)
+            or type(preference) is not int
+            or not 0 <= preference <= 65535
+        ):
+            raise PilotDNSError(f"Invalid existing return MX at {domain}")
+        _, mx, _ = _route_inputs(domain, content, str(source))
+        priority = preference
+    bounce_record = _Record("MX", domain, mx, priority=priority)
     records = (
         _Record("A", mta, str(source)),
         _Record("TXT", domain, f"v=spf1 ip4:{source} -all", _SPF),
         _Record("TXT", dkim_owner, public_key, _DKIM),
         _Record("TXT", f"_dmarc.{domain}", _DMARC_VALUE, _DMARC),
-        _Record("MX", domain, mx),
+        bounce_record,
     )
     missing = _missing(path, auth, records)
+    if inbound_mx is None and bounce_record in missing:
+        raise PilotDNSError(f"The existing return MX at {domain} changed; retry setup")
     _verify_mx_host(_resolver(), mx, source)
     for wanted in records:
         if wanted in missing:
             _create(path, auth, wanted)
+    return mx
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):

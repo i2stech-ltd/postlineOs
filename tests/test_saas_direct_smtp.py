@@ -562,6 +562,105 @@ class DirectSMTPTest(unittest.TestCase):
         self.send()
         self.sock_factory.assert_called_once()
 
+    def test_kumo_authenticates_and_queues_one_signed_envelope_on_loopback(
+        self,
+    ) -> None:
+        password = "abcdef01" * 8
+        self.transport = replace(
+            self.transport, delivery_transport="kumo", kumo_smtp_password=password
+        )
+        self.assertNotIn(password, repr(self.transport))
+        self.enterContext(patch.object(smtp_submission, "ssl", direct_smtp.ssl))
+        load_trust = self.enterContext(
+            patch.object(self.context, "load_verify_locations")
+        )
+        self.setup_sockets(secure=_SECURE[:1] + (b"235 OK\r\n",) + _SECURE[1:])
+        del self.answers["dest.example.", "MX"], self.answers[_MX + ".", "A"]
+        self.send()
+
+        self.sock_factory.assert_called_once_with(socket.AF_INET, socket.SOCK_STREAM)
+        self.plain.connect.assert_called_once_with(("127.0.0.1", 2525))
+        self.plain.bind.assert_not_called()
+        load_trust.assert_called_once_with(cafile="/etc/postline-os/kumo-smtp.crt")
+        self.assertTrue(self.context.check_hostname)
+        self.assertEqual(self.context.verify_mode, ssl.CERT_REQUIRED)
+        self.assertEqual(self.context.minimum_version, ssl.TLSVersion.TLSv1_2)
+        self.wrap_socket.assert_called_once_with(
+            self.plain, server_hostname="127.0.0.1"
+        )
+        self.assertEqual(
+            self.plain.sent, [b"EHLO outbound.sender.example\r\n", b"STARTTLS\r\n"]
+        )
+        self.secure.close.assert_called_once_with()
+        ehlo, auth, sender, recipient, data, payload = self.secure.sent
+        self.assertEqual(ehlo, b"EHLO outbound.sender.example\r\n")
+        prefix, mechanism, response = auth.split()
+        self.assertEqual((prefix, mechanism), (b"AUTH", b"PLAIN"))
+        self.assertEqual(
+            base64.b64decode(response), b"\0postline\0" + password.encode()
+        )
+        self.assertEqual(sender, b"MAIL FROM:<Pilot@sender.example>\r\n")
+        self.assertEqual(recipient, b"RCPT TO:<Test+inbox@dest.example>\r\n")
+        self.assertEqual(data, b"DATA\r\n")
+        self.assertTrue(payload.endswith(b"\r\n.\r\n"))
+        self.assertIn(b"\r\n..\r\n..Leading dot\r\n", payload)
+        self.assertNotIn(password.encode(), payload)
+        signed = re.sub(rb"(?m)^\.\.", b".", payload[:-3])
+        self.assertTrue(
+            dkim.verify(
+                signed, dnsfunc=lambda name, timeout: self.dkim_record, minkey=2048
+            )
+        )
+        self.assertEqual(self.resolver.resolve.call_count, 5)
+
+    def test_kumo_fails_closed_on_auth_and_distinguishes_data_ambiguity(self) -> None:
+        with self.assertRaises(DeliveryBlocked):
+            replace(self.transport, delivery_transport="kumo")
+        password = "1234abcd" * 8
+        self.transport = replace(
+            self.transport, delivery_transport="kumo", kumo_smtp_password=password
+        )
+        self.enterContext(patch.object(smtp_submission, "ssl", direct_smtp.ssl))
+        self.enterContext(patch.object(self.context, "load_verify_locations"))
+        self.setup_sockets(plain=_POSTFIX[:2])
+        with self.assertRaisesRegex(DeliveryRejected, "STARTTLS is unavailable"):
+            self.send()
+        self.assertEqual(self.plain.sent, [b"EHLO outbound.sender.example\r\n"])
+        self.wrap_socket.assert_not_called()
+
+        self.setup_sockets()
+        self.wrap_socket.side_effect = ssl.SSLCertVerificationError
+        with self.assertRaisesRegex(DeliveryRejected, "before message transfer"):
+            self.send()
+        self.assertEqual(len(self.plain.sent), 2)
+        self.assertFalse(self.secure.sent)
+        self.wrap_socket.side_effect = None
+
+        self.setup_sockets(secure=_SECURE[:1] + (f"535 {password}\r\n".encode(),))
+        with self.assertRaisesRegex(
+            DeliveryRejected, "^Kumo SMTP authentication rejected$"
+        ):
+            self.send()
+        self.assertEqual(len(self.secure.sent), 2)
+        self.sock_factory.assert_called_once()
+
+        prefix = _SECURE[:1] + (b"235 OK\r\n",)
+        for suffix, error, detail in (
+            ((b"",), DeliveryRejected, "before message transfer"),
+            (
+                _SECURE[1:-1] + (b"550 denied\r\n",),
+                DeliveryRejected,
+                "message rejected",
+            ),
+            (_SECURE[1:-1] + (b"",), OSError, "acceptance is unknown after DATA"),
+        ):
+            with self.subTest(detail=detail):
+                self.setup_sockets(secure=prefix + suffix)
+                with self.assertRaisesRegex(error, detail):
+                    self.send()
+                self.sock_factory.assert_called_once()
+                self.secure.close.assert_called_once_with()
+
     def test_postfix_queues_one_signed_envelope_on_numeric_loopback(self) -> None:
         self.transport = replace(self.transport, delivery_transport="postfix")
         self.setup_sockets(plain=_POSTFIX)

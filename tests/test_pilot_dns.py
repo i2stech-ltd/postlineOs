@@ -239,7 +239,7 @@ class ProvisionDNSTest(MockNetworkCase):
         self.existing.setdefault(name, []).append(record)
         return {"success": True, "result": record}
 
-    def provision(self, **overrides: str) -> None:
+    def provision(self, *, inbound_mx: str | None = _INBOUND, **overrides: str) -> str:
         inputs = {
             "zone_id": _ZONE,
             "cf_token": _CF_TOKEN,
@@ -248,9 +248,40 @@ class ProvisionDNSTest(MockNetworkCase):
             "source_ip": _SOURCE,
             "selector": "p1",
             "dkim_txt": self.dkim_text,
-            "inbound_mx": _INBOUND,
         }
-        provision_dns(**(inputs | overrides))
+        return provision_dns(inbound_mx=inbound_mx, **(inputs | overrides))
+
+    def test_reuses_existing_return_mx_with_no_mx_writes(self) -> None:
+        self.add_record(_DOMAIN, "MX", _INBOUND.upper() + ".", priority=20)
+        self.assertEqual(self.provision(inbound_mx=None), _INBOUND)
+        self.assertEqual(len(self.writes), 4)
+        self.assertTrue(all(item["type"] != "MX" for item in self.writes))
+        self.writes.clear()
+        self.assertEqual(self.provision(inbound_mx=None), _INBOUND)
+        self.assertEqual(self.writes, [])
+
+    def test_auto_return_mx_does_not_guess_missing_or_ambiguous_destinations(
+        self,
+    ) -> None:
+        self.add_record("example.com", "MX", _INBOUND, priority=10)
+        with self.assertRaisesRegex(PilotDNSError, "POSTLINE_RETURN_MX"):
+            self.provision(inbound_mx=None)
+        self.add_record(_DOMAIN, "MX", _INBOUND, priority=10)
+        self.add_record(_DOMAIN, "MX", "second.example.net", priority=20)
+        with self.assertRaisesRegex(PilotDNSError, "POSTLINE_RETURN_MX"):
+            self.provision(inbound_mx=None)
+        self.assertEqual(self.writes, [])
+
+    def test_auto_return_mx_cannot_recreate_a_disappearing_record(self) -> None:
+        result = [{"name": _DOMAIN, "type": "MX", "content": _INBOUND, "priority": 10}]
+        with (
+            patch.object(
+                pilot_dns, "_record_list", side_effect=[result, [], [], [], []]
+            ),
+            self.assertRaisesRegex(PilotDNSError, "changed; retry setup"),
+        ):
+            self.provision(inbound_mx=None)
+        self.assertEqual(self.writes, [])
 
     def test_global_key_uses_the_same_single_zone_dns_plan(self) -> None:
         self.auth = CloudflareAuth(

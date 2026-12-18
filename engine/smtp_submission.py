@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import re
 import smtplib
 import socket
@@ -11,6 +12,8 @@ from email.message import EmailMessage
 from time import monotonic
 
 _RELAY_TIMEOUT = 15
+_KUMO_HOST = "127.0.0.1"
+_KUMO_CERT = "/etc/postline-os/kumo-smtp.crt"
 SMTP_TIMEOUT = 10.0
 _REPLY = re.compile(rb"([2-5][0-9]{2})(?:([ -])([\t\x20-\x7e]*))?")
 
@@ -119,6 +122,38 @@ def submit_postfix(data: bytes, *, ehlo: str, sender: str, recipient: str) -> No
     with smtp_connection() as client:
         client.sock.connect(("127.0.0.1", 25))
         client.greet(b"EHLO " + ehlo.encode("ascii"))
+        client.transfer(sender, recipient, data)
+
+
+def valid_kumo_smtp_password(password: object) -> bool:
+    return (
+        isinstance(password, str)
+        and re.fullmatch(r"[0-9a-f]{64}", password) is not None
+    )
+
+
+def submit_kumo(
+    data: bytes, *, ehlo: str, sender: str, recipient: str, password: str
+) -> None:
+    if not valid_kumo_smtp_password(password):
+        raise DeliveryRejected("Kumo SMTP password is not configured correctly")
+    try:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.load_verify_locations(cafile=_KUMO_CERT)
+    except (OSError, ValueError):
+        raise DeliveryRejected("Kumo SMTP trust configuration is unavailable") from None
+    with smtp_connection() as client:
+        client.sock.connect((_KUMO_HOST, 2525))
+        greeting = b"EHLO " + ehlo.encode("ascii")
+        extensions = client.greet(greeting)
+        if not any(line.upper() == b"STARTTLS" for line in extensions[1:]):
+            raise DeliveryRejected("Kumo SMTP STARTTLS is unavailable")
+        client.command(b"STARTTLS", 220, "Kumo SMTP STARTTLS rejected")
+        client.sock = context.wrap_socket(client.sock, server_hostname=_KUMO_HOST)
+        client.command(greeting, 250, "Kumo SMTP secure EHLO rejected")
+        auth = base64.b64encode(b"\0postline\0" + password.encode("ascii"))
+        client.command(b"AUTH PLAIN " + auth, 235, "Kumo SMTP authentication rejected")
         client.transfer(sender, recipient, data)
 
 

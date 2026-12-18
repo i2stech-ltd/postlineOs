@@ -32,7 +32,9 @@ from .smtp_submission import (
     SMTP_TIMEOUT,
     DeliveryRejected,
     smtp_connection,
+    submit_kumo,
     submit_postfix,
+    valid_kumo_smtp_password,
 )
 
 __all__ = ["DeliveryBlocked", "DeliveryRejected", "DirectSMTP"]
@@ -289,11 +291,16 @@ class DirectSMTP:
     key_path: Path = field(repr=False)
     recipients: tuple[str, ...] = field(repr=False)
     delivery_transport: str = field(default="direct", repr=False)
+    kumo_smtp_password: str = field(default="", repr=False)
 
     def __post_init__(self) -> None:
         try:
             if (
-                self.delivery_transport not in ("direct", "postfix")
+                self.delivery_transport not in ("direct", "postfix", "kumo")
+                or (
+                    self.delivery_transport == "kumo"
+                    and not valid_kumo_smtp_password(self.kumo_smtp_password)
+                )
                 or not isinstance(self.source_ip, str)
                 or not isinstance(self.selector, str)
                 or not _LABEL.fullmatch(self.selector)
@@ -384,11 +391,27 @@ class DirectSMTP:
         resolver = self._resolver()
         signed = self._sign(wire, resolver)
         payload = re.sub(rb"(?m)^\.", b"..", signed) + b".\r\n"
-        if self.delivery_transport == "postfix":
+        if self.delivery_transport == "kumo":
+            submit_kumo(
+                payload,
+                ehlo=self.ehlo,
+                sender=sender,
+                recipient=recipient,
+                password=self.kumo_smtp_password,
+            )
+        elif self.delivery_transport == "postfix":
             submit_postfix(payload, ehlo=self.ehlo, sender=sender, recipient=recipient)
         else:
             mx, ip = _route(resolver, recipient.rsplit("@", 1)[1])
             _deliver(mx, ip, self.source_ip, self.ehlo, sender, recipient, payload)
+
+    def _verify_forward(self, resolver: dns.resolver.Resolver) -> None:
+        a_error = DeliveryBlocked(
+            "EHLO must resolve to the configured source IPv4 address"
+        )
+        forward = cast(Sequence[A], _records(resolver, self.ehlo + ".", "A", a_error))
+        if len(forward) != 1 or forward[0].address != self.source_ip:
+            raise a_error
 
     def _sender_key(self, resolver: dns.resolver.Resolver, domain: str) -> bytes:
         ptr_error = DeliveryBlocked("Source PTR must match the configured EHLO")
@@ -396,12 +419,7 @@ class DirectSMTP:
         ptr = cast(Sequence[PTR], _records(resolver, reverse, "PTR", ptr_error))
         if len(ptr) != 1 or ptr[0].target.to_text().lower() != self.ehlo + ".":
             raise ptr_error
-        a_error = DeliveryBlocked(
-            "EHLO must resolve to the configured source IPv4 address"
-        )
-        forward = cast(Sequence[A], _records(resolver, self.ehlo + ".", "A", a_error))
-        if len(forward) != 1 or forward[0].address != self.source_ip:
-            raise a_error
+        self._verify_forward(resolver)
 
         spf_error = DeliveryBlocked("Sender SPF does not meet the pilot policy")
         spf = [
