@@ -77,10 +77,14 @@ case "$command_name" in
     curl)
         [[ ${MOCK_HEALTH_FAIL:-false} == false ]]
         ;;
+    journalctl)
+        [[ $* == *'--boot --since @'*'--lines=25 --unit='* ]]
+        printf 'Mock startup journal for %s\n' "${!#}"
+        ;;
 esac
 EOF
     chmod 0755 "$MOCK_ROOT/bin/mock"
-    for command in apt-get debconf-set-selections getent useradd ss python3 systemctl curl postconf postfix sleep; do
+    for command in apt-get debconf-set-selections getent useradd ss python3 systemctl curl postconf postfix sleep journalctl; do
         ln -s mock "$MOCK_ROOT/bin/$command"
     done
     : > "$MOCK_ROOT/commands"
@@ -119,6 +123,29 @@ done
 if [[ ${VERIFY_SYSTEMD_UNITS:-false} == true ]]; then
     systemd-analyze --man=no --generators=no verify "$units"/*.service
 fi
+if [[ ${VERIFY_STAGED_RUNTIME:-false} == true ]]; then
+    (
+        cd -- "$base/app"
+        mapfile -t sandbox_env < "$config/app.env"
+        env -i PATH="$PATH" "${sandbox_env[@]}" "${STAGED_PYTHON:-python3}" -E -s -B - <<'PY'
+from fastapi.testclient import TestClient
+
+from saas.app import create_app
+from saas.worker import process_once
+
+app = create_app()
+assert not app.state.settings.live_sending
+assert not process_once(app.state.db, app.state.settings)
+with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+    for path in ("/", "/v1/health", "/assets/saas/dashboard.css",
+                 "/assets/saas/dashboard.js", "/assets/saas/logo.svg"):
+        response = client.get(path)
+        assert response.status_code == 200, (path, response.status_code)
+        assert response.content, path
+print("Staged sandbox runtime and HTTP smoke test passed.")
+PY
+    )
+fi
 
 printf '%s\n' 'SAAS_SANDBOX_MONTHLY_LIMIT=123' >> "$config/app.env"
 run_installer
@@ -153,14 +180,21 @@ setup failed_health
 export MOCK_HEALTH_FAIL=true
 expect_failure 'dashboard did not become ready'
 unset MOCK_HEALTH_FAIL
-[[ $(< "$MOCK_ROOT/commands") == *'systemctl disable --now sendpower-worker.service sendpower-api.service'* ]]
+[[ $(< "$MOCK_ROOT/output") == *'Mock startup journal for --unit=sendpower-api.service'* ]]
+[[ $(< "$MOCK_ROOT/commands") == *'--unit=sendpower-api.service'*'systemctl disable --now sendpower-worker.service sendpower-api.service'* ]]
 [[ ! -e "$MOCK_ROOT/opt/sendpower/.installed" && ! -e "$MOCK_ROOT/run/sendpower-api.service" ]]
+: > "$MOCK_ROOT/commands"
+run_installer
+[[ -f "$MOCK_ROOT/opt/sendpower/.installed" ]]
+[[ $(< "$MOCK_ROOT/etc/sendpower/app.env") == *'SAAS_LIVE_SENDING=false' ]]
+[[ $(< "$MOCK_ROOT/commands") != *'apt-get '* ]]
 
 setup failed_worker
 export MOCK_WORKER_FAIL=true
 expect_failure 'worker did not stay active'
 unset MOCK_WORKER_FAIL
-[[ $(< "$MOCK_ROOT/commands") == *'systemctl disable --now sendpower-worker.service sendpower-api.service'* ]]
+[[ $(< "$MOCK_ROOT/output") == *'Mock startup journal for --unit=sendpower-worker.service'* ]]
+[[ $(< "$MOCK_ROOT/commands") == *'--unit=sendpower-worker.service'*'systemctl disable --now sendpower-worker.service sendpower-api.service'* ]]
 [[ ! -e "$MOCK_ROOT/opt/sendpower/.installed" && ! -e "$MOCK_ROOT/run/sendpower-worker.service" ]]
 
 setup modified_env

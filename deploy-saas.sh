@@ -52,8 +52,8 @@ run_pilot_if_requested() {
     (cd -- "$app" && "$app/.venv/bin/python" -E -s -B -u -m saas.pilot "${pilot_args[@]}")
 }
 
-files=(requirements.txt saas/{__init__,app,billing,config,dashboard,db,pilot,security,worker}.py
-    saas/static/{index.html,dashboard.css,dashboard.js}
+files=(requirements.txt saas/{__init__,ai,app,billing,config,dashboard,db,pilot,security,worker}.py
+    saas/static/{index.html,dashboard.css,dashboard.js,logo.svg}
     engine/{cloudflare_client,direct_smtp,pilot_dns,pilot_receipt,smtp_submission}.py)
 for file in "${files[@]}"; do
     [[ -f "$source_dir/$file" && ! -L "$source_dir/$file" ]] || fail "Missing regular runtime file: $file."
@@ -95,6 +95,9 @@ cleanup() {
     local result=$?
     if (( result != 0 )); then
         if [[ "$activating" == true ]]; then
+            printf 'SendPower: recent startup journal for %s:\n' "$starting_unit" >&2
+            journalctl --quiet --no-pager --boot --since "@$startup_epoch" \
+                --lines=25 --unit="$starting_unit" >&2 || true
             systemctl disable --now "$worker" "$api" >/dev/null 2>&1 || true
         fi
         printf 'SendPower: bootstrap stopped while %s (exit %d).\n' "$stage" "$result" >&2
@@ -203,6 +206,8 @@ stage='starting the private sandbox'
 write_unit "$api" 'uvicorn saas.app:create_app --factory --host 127.0.0.1 --port 8000 --no-proxy-headers --no-access-log' network.target
 write_unit "$worker" saas.worker "network.target $api"
 systemctl daemon-reload
+startup_epoch=$(date +%s)
+starting_unit=$api
 activating=true
 systemctl start "$api"
 ready=false
@@ -214,10 +219,11 @@ for (( attempt=1; attempt<=20; attempt++ )); do
     fi
     sleep 1
 done
-[[ "$ready" == true ]] || fail 'The loopback dashboard did not become ready; check the service journal.'
+[[ "$ready" == true ]] || fail 'The loopback dashboard did not become ready.'
+starting_unit=$worker
 systemctl start "$worker"
 sleep 2
-systemctl is-active --quiet "$worker" || fail 'The worker did not stay active; check the service journal.'
+systemctl is-active --quiet "$worker" || fail 'The worker did not stay active.'
 systemctl enable "$api" "$worker"
 touch "$base/.installed"
 activating=false

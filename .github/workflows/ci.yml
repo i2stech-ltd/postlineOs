@@ -35,7 +35,15 @@ jobs:
         run: node --check saas/static/dashboard.js
 
       - name: Shell syntax check
-        run: bash -n deploy-postline-os.sh
+        run: |
+          bash -n deploy-postline-os.sh
+          bash -n deploy-saas.sh
+          bash -n tests/test_deploy_saas.sh
+
+      - name: SaaS bootstrap regression tests
+        env:
+          VERIFY_STAGED_RUNTIME: "true"
+        run: bash tests/test_deploy_saas.sh
 
       - name: Tests
         run: python -m pytest -q
