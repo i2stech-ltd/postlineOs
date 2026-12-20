@@ -1,11 +1,14 @@
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import time
+from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
 from saas.app import create_app
 from saas.config import Settings
+from saas.security import create_local_owner
 
 ORIGIN = "https://platform.example.test"
 CSRF = {"X-SaaS-Request": "1"}
@@ -23,13 +26,15 @@ class PlatformTests(unittest.TestCase):
             send_rate_limit=10,
         )
         self.app = create_app(self.settings)
+        email = "owner@platform.test"
+        create_local_owner(self.app.state.db, "Platform workspace", email, PASSWORD)
         self.client = self.enterContext(TestClient(self.app, base_url=ORIGIN))
         response = self.client.post(
-            "/v1/auth/register",
+            "/v1/auth/login",
             headers=CSRF,
-            json={"name": "Platform workspace", "email": "owner@platform.test", "password": PASSWORD},
+            json={"email": email, "password": PASSWORD},
         )
-        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.status_code, 200, response.text)
         key = self.client.post("/v1/keys", headers=CSRF, json={"name": "CLI"})
         self.assertEqual(key.status_code, 201)
         self.api_key = key.json()["secret"]
@@ -109,6 +114,44 @@ class PlatformTests(unittest.TestCase):
         body = summary.json()
         self.assertEqual(body["human_events"]["opened"], 1)
         self.assertEqual(body["messages_by_status"]["sandboxed"], 1)
+        self.assertEqual(body["engagement"]["opens"], {"human": 0, "machine": 0, "unknown": 0})
+
+        live_id = str(uuid4())
+        tenant_id = self.client.get("/v1/account").json()["id"]
+        now = int(time())
+        with self.app.state.db.transaction() as db:
+            db.execute(
+                "INSERT INTO messages (id, tenant_id, sender, recipient, subject, text, status, created_at, updated_at) "
+                "VALUES (?, ?, 'sender@example.test', 'reader@example.test', 'Fixture', '', 'submitted', ?, ?)",
+                (live_id, tenant_id, now, now),
+            )
+            db.execute(
+                "INSERT INTO events (id, tenant_id, message_id, type, actor, created_at) "
+                "VALUES (?, ?, ?, 'opened', 'human', ?)",
+                (str(uuid4()), tenant_id, live_id, now - 8 * 86400),
+            )
+        for kind, agent in (
+            ("opened", "Mozilla/5.0"),
+            ("opened", "Googlebot"),
+            ("clicked", ""),
+            ("delivered", ""),
+            ("bounced", ""),
+        ):
+            event = self.client.post(
+                "/v1/events",
+                headers={"Authorization": f"Bearer {self.api_key}"},
+                json={"message_id": live_id, "type": kind, "user_agent": agent},
+            )
+            self.assertEqual(event.status_code, 202, event.text)
+        summary = self.client.get("/v1/analytics/summary").json()
+        self.assertEqual(summary["window_days"], 7)
+        self.assertEqual(summary["engagement"], {
+            "opens": {"human": 1, "machine": 1, "unknown": 0},
+            "clicks": {"human": 0, "machine": 0, "unknown": 1},
+            "feedback": {"delivered": 1, "bounced": 1, "complained": 0},
+        })
+        with TestClient(self.app, base_url=ORIGIN) as public:
+            self.assertEqual(public.get("/v1/analytics/summary").status_code, 401)
 
     def test_webhook_replay_requires_existing_delivery(self) -> None:
         response = self.client.post("/v1/webhooks/missing/deliveries/missing/replay", headers=CSRF)

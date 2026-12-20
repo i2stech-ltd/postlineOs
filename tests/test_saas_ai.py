@@ -1,4 +1,5 @@
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -7,6 +8,7 @@ from httpx import Response
 
 from saas.app import create_app
 from saas.config import Settings
+from saas.security import create_local_owner
 
 ORIGIN = "https://ai.example.test"
 CSRF = {"X-SaaS-Request": "1"}
@@ -31,36 +33,38 @@ class AIWorkspaceTests(unittest.TestCase):
             send_rate_limit=10,
             ai_daily_limit=20,
         )
-        self.app = create_app(self.settings)
-        self.owner = self.client()
-        self.other = self.client()
-        self.register(self.owner, "AI workspace", "owner@ai.test")
-        self.register(self.other, "Other workspace", "other@ai.test")
+        self.owner = self.local_owner(self.settings, "AI workspace", "owner@ai.test")
+        self.other = self.local_owner(
+            replace(self.settings, db_path=Path(directory) / "other-ai.sqlite3"),
+            "Other workspace",
+            "other@ai.test",
+        )
         self.key = self.expect(
             self.owner.post("/v1/keys", headers=CSRF, json={"name": "AI tests"}), 201
         ).json()
-
-    def client(self) -> TestClient:
-        return self.enterContext(TestClient(self.app, base_url=ORIGIN))
 
     def expect(self, response: Response, status: int) -> Response:
         self.assertEqual(response.status_code, status, response.text)
         return response
 
-    def register(self, client: TestClient, name: str, email: str) -> None:
+    def local_owner(self, settings: Settings, name: str, email: str) -> TestClient:
+        app = create_app(settings)
+        create_local_owner(app.state.db, name, email, PASSWORD)
+        client = self.enterContext(TestClient(app, base_url=ORIGIN))
         self.expect(
             client.post(
-                "/v1/auth/register",
+                "/v1/auth/login",
                 headers=CSRF,
-                json={"name": name, "email": email, "password": PASSWORD},
+                json={"email": email, "password": PASSWORD},
             ),
-            201,
+            200,
         )
+        return client
 
     def post_ai(self, client: TestClient, task: str, body: dict) -> Response:
         return client.post(f"/v1/ai/{task}", headers=CSRF, json=body)
 
-    def test_draft_is_audited_budgeted_reviewable_and_tenant_scoped(self) -> None:
+    def test_draft_is_audited_budgeted_reviewable_and_instance_scoped(self) -> None:
         status = self.expect(self.owner.get("/v1/ai"), 200).json()
         self.assertEqual(status["provider"], "local")
         self.assertEqual(status["model"], "postline-rules-v1")
@@ -303,21 +307,23 @@ class AIBudgetTests(unittest.TestCase):
             ai_daily_limit=2,
         )
         self.app = create_app(self.settings)
+        email = "budget@ai.test"
+        create_local_owner(self.app.state.db, "Budget workspace", email, PASSWORD)
         self.owner = self.enterContext(TestClient(self.app, base_url=ORIGIN))
         self.expect(
             self.owner.post(
-                "/v1/auth/register",
+                "/v1/auth/login",
                 headers=CSRF,
-                json={"name": "Budget workspace", "email": "budget@ai.test", "password": PASSWORD},
+                json={"email": email, "password": PASSWORD},
             ),
-            201,
+            200,
         )
 
     def expect(self, response: Response, status: int) -> Response:
         self.assertEqual(response.status_code, status, response.text)
         return response
 
-    def test_daily_ai_limit_is_enforced_per_tenant(self) -> None:
+    def test_daily_ai_limit_is_enforced(self) -> None:
         body = {"purpose": "transactional", "goal": "confirm an order"}
         for index in range(2):
             self.expect(

@@ -12,6 +12,7 @@ import time
 import unicodedata
 from contextlib import closing
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import SplitResult, urlencode, urlsplit
 from uuid import uuid4
@@ -26,6 +27,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from engine.cloudflare_client import CFError, cf_request
 from engine.pilot_dns import PilotDNSError, ensure_ptr, provision_dns
@@ -38,7 +40,13 @@ from .config import (
     normalize_domain,
     normalize_mailbox,
 )
-from .db import Database, has_verified_domain, is_suppressed, record_audit, subscription_state
+from .db import (
+    Database,
+    has_verified_domain,
+    is_suppressed,
+    recipient_block_status,
+    record_audit,
+)
 from .security import (
     KEY_PREFIX,
     KEY_TTL,
@@ -47,7 +55,6 @@ from .security import (
     consume_request_limits,
     enforce_owner_request,
     issue_session,
-    new_password,
     require_api_key,
     require_owner,
     session_hash,
@@ -87,13 +94,17 @@ _DAY_SECONDS = 86400
 _IDEMPOTENCY_KEY = re.compile(r"[!-~]{1,128}")
 _CLOUDFLARE_PATH = re.compile(r"/v1/domains/[^/]+/cloudflare")
 _MESSAGE_SUMMARY = "id, sender, recipient, subject, status, created_at"
+_MESSAGE_WITH_DELIVERY = (
+    _MESSAGE_SUMMARY + ", (SELECT status FROM postfix_deliveries WHERE message_id = messages.id) AS delivery_status"
+)
 _BODY_LIMITS = {
-    "/v1/auth/register": 4096,
     "/v1/auth/login": 4096,
     "/v1/keys": 2048,
     "/v1/domains": 2048,
     "/v1/suppressions": 2048,
+    "/v1/complaints": 2048,
     "/v1/messages": 128 * 1024,
+    "/v1/dashboard/messages": 128 * 1024,
     "/v1/webhooks": 4096,
     "/v1/events": 8192,
     "/v1/ai/draft": 8192,
@@ -240,13 +251,17 @@ class WarmupScheduleInput(JsonInput):
 
 
 class ComplaintReport(JsonInput):
-    """Received from Gmail Postmaster/SMTP Feedback Loop."""
-    complainant_domain: str = Field(min_length=1, max_length=254)
-    complainant_email: str = Field(min_length=3, max_length=254, normalize_email=True)
-    recipient: str = Field(min_length=3, max_length=254, normalize_email=True)
-    timestamp: int = Field(description="Unix epoch seconds when complaint was generated")
+    recipient: str = Field(min_length=3, max_length=254)
+    complainant_domain: str = Field(default="", max_length=254)
+    complainant_email: str = Field(default="", max_length=254)
+    timestamp: int | None = None
     signal_type: Literal["postmaster", "feedback_loop"] = "postmaster"
     user_ip: str = Field(default="", max_length=64, repr=False)
+
+    @field_validator("recipient")
+    @classmethod
+    def validate_recipient(cls, value: str) -> str:
+        return normalize_mailbox(value).lower()
 
 
 class LoginInput(EmailInput):
@@ -257,26 +272,6 @@ class LoginInput(EmailInput):
     def validate_password(cls, value: str) -> str:
         value.encode("utf-8")
         return value
-
-
-class VerificationCodeInput(JsonInput):
-    code: str = Field(min_length=4, max_length=64)
-
-    @field_validator("code")
-    @classmethod
-    def validate_code(cls, value: str) -> str:
-        return value.strip()
-
-
-class PasswordResetInput(JsonInput):
-    """Request body for password reset initiation and confirmation."""
-    email: str = Field(min_length=3, max_length=254, normalize_email=True)
-    reset_token: str = Field(min_length=1, max_length=64, description="Token sent to user email")
-    new_password: str = Field(min_length=12, max_length=128, repr=False)
-
-
-class RegisterInput(LoginInput, NamedInput):
-    password: str = Field(min_length=12, max_length=128, repr=False)
 
 
 class DomainInput(JsonInput):
@@ -390,7 +385,7 @@ def _vps_bootstrap_script(*, domain: str, ehlo: str, source_ip: str, selector: s
     key_block = key_text.replace("\\", "\\\\").replace("$", "\\$").replace("`", "\\`")
     return f"""#!/usr/bin/env bash
 set -euo pipefail
-# POSTLINE OS VPS bootstrap (review before running)
+# PostLineOs VPS bootstrap (review before running)
 DOMAIN={domain!s}
 EHLO={ehlo!s}
 SOURCE_IP={source_ip!s}
@@ -450,16 +445,15 @@ CONF
 
 systemctl enable --now opendkim
 systemctl restart postfix
-echo "POSTLINE OS VPS bootstrap complete. Still required: PTR/FCrDNS at provider and outbound TCP/25 open."
+echo "PostLineOs VPS bootstrap complete. Still required: PTR/FCrDNS at provider and outbound TCP/25 open."
 """
 
 
-def _ensure_dkim_keypair(path: "Path") -> str:
-    from pathlib import Path as _Path
+def _ensure_dkim_keypair(path: Path) -> str:
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import rsa
 
-    key_path = path if isinstance(path, _Path) else _Path(path)
+    key_path = Path(path)
     key_path.parent.mkdir(parents=True, exist_ok=True)
     if key_path.exists():
         private = serialization.load_pem_private_key(key_path.read_bytes(), password=None)
@@ -877,64 +871,21 @@ def _save_ai_run(
     return run_id
 
 
-def _auth_limit(request: Request, action: str, email: str) -> None:
+def _login_limit(request: Request, email: str) -> None:
     source = token_hash(auth_source(request))
     limits = (
-        (("register:global", 100), (f"register:source:{source}", 8))
-        if action == "register"
-        else (
-            ("login:global", 600),
-            (f"login:source:{source}", 30),
-            (f"login:email:{token_hash(email)}", 10),
-        )
+        ("login:global", 600),
+        (f"login:source:{source}", 30),
+        (f"login:email:{token_hash(email)}", 10),
     )
     with _db(request).transaction() as connection:
         consume_request_limits(connection, limits, 300, int(time.time()))
 
 
-@router.post("/auth/register", status_code=201)
-def register(
-    request: Request, response: Response, data: RegisterInput
-) -> dict[str, str]:
-    enforce_owner_request(request)
-    _auth_limit(request, "register", data.email)
-    tenant_id = str(uuid4())
-    salt, derived = new_password(data.password)
-    now = int(time.time())
-    # Generate verification code (6-digit for simplicity; in production use random base32)
-    import secrets
-    verification_code = str(secrets.randbelow(900000) + 100000)  # 100000-999999
-    verification_code_expires = now + 600  # 10 minutes from now
-    with _db(request).transaction() as connection:
-        inserted = connection.execute(
-            "INSERT INTO tenants (id, name, email, email_verification_code, email_verification_sent_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(email) DO NOTHING",
-            (tenant_id, data.name, data.email, verification_code, verification_code_expires),
-        )
-        if inserted.rowcount != 1:
-            raise HTTPException(409, "Account could not be registered")
-        connection.execute(
-            "INSERT INTO owner_credentials (tenant_id, salt, password_hash) VALUES (?, ?, ?)",
-            (tenant_id, salt, derived),
-        )
-        token = issue_session(connection, tenant_id, now)
-        record_audit(
-            connection,
-            tenant_id,
-            data.email,
-            "account.registered",
-            "tenant",
-            tenant_id,
-            {},
-            now,
-        )
-    set_session_cookie(request, response, token)
-    return {"id": tenant_id, "name": data.name, "email": data.email}
-
-
 @router.post("/auth/login")
 def login(request: Request, response: Response, data: LoginInput) -> dict[str, str]:
     enforce_owner_request(request)
-    _auth_limit(request, "login", data.email)
+    _login_limit(request, data.email)
     with closing(_db(request).connect()) as connection:
         row = connection.execute(
             "SELECT t.id, t.name, t.email, c.salt, c.password_hash "
@@ -984,7 +935,7 @@ def account(request: Request, tenant_id: Owner) -> dict[str, object]:
     now = int(time.time())
     with closing(_db(request).connect()) as connection:
         tenant = connection.execute(
-            "SELECT id, name, email, email_verified_at FROM tenants WHERE id = ?", (tenant_id,)
+            "SELECT id, name, email FROM tenants WHERE id = ?", (tenant_id,)
         ).fetchone()
         if tenant is None:
             raise HTTPException(401, "Owner session required")
@@ -995,18 +946,15 @@ def account(request: Request, tenant_id: Owner) -> dict[str, object]:
                 (tenant_id, _month(now)),
             )
         }
-        subscription = subscription_state(connection, tenant_id, now)
         pilot = settings.live_pilot
         live_enabled = (
             pilot is not None
-            and subscription == "active"
             and has_verified_domain(
                 connection, tenant_id, pilot.sender.rpartition("@")[2]
             )
         )
     return {
         **dict(tenant),
-        "email_verified_at": tenant[3],
         "sandbox": {
             "used": usage.get("sandbox", 0),
             "limit": settings.sandbox_monthly_limit,
@@ -1016,7 +964,6 @@ def account(request: Request, tenant_id: Owner) -> dict[str, object]:
             "limit": settings.live_monthly_limit,
             "enabled": live_enabled,
         },
-        "subscription_status": subscription,
     }
 
 
@@ -1331,16 +1278,13 @@ def bootstrap_cloudflare(request: Request, tenant_id: Owner, data: BootstrapInpu
     except (PilotDNSError, CFError, ValueError) as exc:
         raise HTTPException(422, f"Bootstrap failed: {str(exc)[:300]}") from None
 
-    verified = False
+    proof = _domain_proof(domain, row["token"], False)
+    verified = _dns_txt_verified(str(proof["record_name"]), str(proof["record_value"]))
     with _db(request).transaction() as connection:
-        try:
-            verified = _has_proof(domain, row["token"])
-        except RuntimeError:
-            verified = False
         if verified:
             connection.execute(
-                "UPDATE sending_domains SET verified_at = ? WHERE tenant_id = ? AND domain = ? AND verified_at IS NULL",
-                (now, tenant_id, domain),
+                "UPDATE sending_domains SET verified_at = ? WHERE tenant_id = ? AND domain = ? AND token = ? AND verified_at IS NULL",
+                (now, tenant_id, domain, row["token"]),
             )
         record_audit(
             connection,
@@ -1363,7 +1307,7 @@ def bootstrap_cloudflare(request: Request, tenant_id: Owner, data: BootstrapInpu
         remaining.append("Set reverse DNS (PTR) for the source IP to the EHLO hostname at your VPS/provider (or pass Hetzner server id + token to bootstrap).")
     remaining.append("Ensure outbound TCP/25 is open at the VPS/provider/network.")
     remaining.append("Copy the generated DKIM key and VPS bootstrap script to the VPS, then run the script as root to install/configure Postfix + DKIM.")
-    remaining.append("Configure POSTLINE OS/engine env with the DKIM key path, EHLO, source IP, sender mailbox, then run preflight and enable live sending explicitly.")
+    remaining.append("Configure PostLineOs/engine env with the DKIM key path, EHLO, source IP, sender mailbox, then run preflight and enable live sending explicitly.")
 
     return {
         "status": "provisioned",
@@ -1428,134 +1372,13 @@ def verify_domain(
     return _domain_proof(domain, row["token"], True)
 
 
-@router.post("/auth/verify-email")
-def verify_email(request: Request, tenant_id: Owner, data: VerificationCodeInput) -> dict[str, str]:
-    """Verify user's email address with a code sent to their email."""
-    now = int(time.time())
-    with _db(request).transaction() as connection:
-        row = connection.execute(
-            "SELECT email_verification_code, email_verification_sent_at FROM tenants WHERE id = ?",
-            (tenant_id,),
-        ).fetchone()
-        if not row:
-            raise HTTPException(404, "Tenant not found")
-        stored_code = row[0]
-        sent_at = row[1]
-        # Code valid for 10 minutes
-        if not sent_at or now - sent_at > 600:
-            raise HTTPException(400, "Verification code expired or not sent. Request a new one.")
-        if data.code != stored_code:
-            raise HTTPException(400, "Invalid verification code.")
-        # Mark email as verified
-        connection.execute(
-            "UPDATE tenants SET email_verified_at = ? WHERE id = ?",
-            (now, tenant_id),
-        )
-        record_audit(
-            connection,
-            tenant_id,
-            "owner",
-            "email.verified",
-            "tenant",
-            tenant_id,
-            {"verified_at": now},
-            now,
-        )
-    return {"status": "verified", "message": "Email address verified successfully."}
-
-
-@router.post("/auth/password-reset/request")
-def password_reset_request(request: Request, data: PasswordResetInput) -> dict[str, str]:
-    """Initiate password reset - send reset token to user email."""
-    now = int(time.time())
-    tenant_id, _ = workspace
-    with _db(request).transaction() as connection:
-        # Check tenant exists
-        tenant_row = connection.execute(
-            "SELECT id, email FROM tenants WHERE id = ?", (tenant_id,)
-        ).fetchone()
-        if not tenant_row:
-            raise HTTPException(404, "Tenant not found")
-        if tenant_row[1] != data.email.lower():
-            raise HTTPException(403, "Email does not belong to this tenant.")
-        # Store reset token with expiry (1 hour)
-        reset_token_expires = now + 3600
-        connection.execute(
-            "UPDATE tenants SET reset_token = ?, reset_token_expires = ? WHERE id = ?",
-            (data.reset_token, reset_token_expires, tenant_id),
-        )
-        record_audit(
-            connection,
-            tenant_id,
-            "owner",
-            "password.reset.request",
-            "tenant",
-            tenant_id,
-            {"email": data.email},
-            now,
-        )
-    # In a production system, we would send the reset token via email here.
-    # For this turnkey setup, we return the token so the flow can continue.
-    return {
-        "status": "reset_initiated",
-        "message": "Password reset initiated. Check your email for the reset token.",
-    }
-
-
-@router.post("/auth/password-reset/confirm")
-def password_reset_confirm(request: Request, data: PasswordResetInput) -> dict[str, str]:
-    """Confirm password reset with valid token and new password."""
-    now = int(time.time())
-    tenant_id, _ = workspace
-    with _db(request).transaction() as connection:
-        # Check tenant exists and token is valid
-        tenant_row = connection.execute(
-            "SELECT id, reset_token, reset_token_expires FROM tenants WHERE id = ?",
-            (tenant_id,),
-        ).fetchone()
-        if not tenant_row:
-            raise HTTPException(404, "Tenant not found")
-        stored_token = tenant_row[1]
-        token_expires = tenant_row[2]
-        # Check token matches and hasn't expired
-        if not stored_token or stored_token != data.reset_token:
-            raise HTTPException(400, "Invalid or mismatched reset token.")
-        if now > token_expires:
-            raise HTTPException(400, "Reset token has expired. Request a new one.")
-        # Update password
-        salt, derived = new_password(data.new_password)
-        connection.execute(
-            "UPDATE owner_credentials SET salt = ?, password_hash = ? WHERE tenant_id = ?",
-            (salt, derived, tenant_id),
-        )
-        # Clear used token
-        connection.execute(
-            "UPDATE tenants SET reset_token = NULL, reset_token_expires = NULL WHERE id = ?",
-            (tenant_id,),
-        )
-        record_audit(
-            connection,
-            tenant_id,
-            "owner",
-            "password.reset.confirm",
-            "tenant",
-            tenant_id,
-            {"email": data.email},
-            now,
-        )
-    return {
-        "status": "password_updated",
-        "message": "Your password has been updated successfully. You can now log in with the new password.",
-    }
-
-
 @router.get("/suppressions")
 def list_suppressions(request: Request, tenant_id: Owner) -> list[dict[str, str]]:
     with closing(_db(request).connect()) as connection:
         return [
             dict(row)
             for row in connection.execute(
-                "SELECT email FROM suppressions WHERE tenant_id = ? ORDER BY email LIMIT 1000",
+                "SELECT email FROM effective_suppressions WHERE tenant_id = ? ORDER BY email LIMIT 1000",
                 (tenant_id,),
             )
         ]
@@ -1595,6 +1418,8 @@ def unsuppress_recipient(request: Request, tenant_id: Owner, email: str) -> Resp
         raise HTTPException(422, "Invalid email address")
     now = int(time.time())
     with _db(request).transaction() as connection:
+        if recipient_block_status(connection, tenant_id, email) is not None:
+            raise HTTPException(409, "Recorded opt-outs, bounces and complaints cannot be removed here")
         if not connection.execute(
             "DELETE FROM suppressions WHERE tenant_id = ? AND email = ?",
             (tenant_id, email),
@@ -1619,7 +1444,7 @@ def list_messages(request: Request, tenant_id: Owner) -> list[dict[str, object]]
         return [
             dict(row)
             for row in connection.execute(
-                f"SELECT {_MESSAGE_SUMMARY} FROM messages WHERE tenant_id = ? ORDER BY created_at DESC, id DESC LIMIT 100",
+                f"SELECT {_MESSAGE_WITH_DELIVERY} FROM messages WHERE tenant_id = ? ORDER BY created_at DESC, id DESC LIMIT 100",
                 (tenant_id,),
             )
         ]
@@ -1634,7 +1459,7 @@ def get_message(request: Request, message_id: str) -> dict[str, object]:
             else require_owner(request)
         )
         row = connection.execute(
-            f"SELECT {_MESSAGE_SUMMARY} FROM messages WHERE tenant_id = ? AND id = ?",
+            f"SELECT {_MESSAGE_WITH_DELIVERY} FROM messages WHERE tenant_id = ? AND id = ?",
             (tenant_id, message_id),
         ).fetchone()
     if row is None:
@@ -1646,18 +1471,16 @@ def _check_live(
     connection: sqlite3.Connection,
     settings: Settings,
     tenant_id: str,
-    data: SendInput,
-    now: int,
+    sender: str,
+    recipient: str | None = None,
 ) -> None:
     pilot = settings.live_pilot
     if (
         pilot is None
-        or data.sender != pilot.sender
-        or data.recipient not in pilot.recipients
+        or sender != pilot.sender
+        or (recipient is not None and recipient not in pilot.recipients)
     ):
         raise HTTPException(403, "Live sending is not enabled for this envelope")
-    if subscription_state(connection, tenant_id, now) != "active":
-        raise HTTPException(403, "An active subscription is required for live sending")
     if not has_verified_domain(connection, tenant_id, pilot.sender.rpartition("@")[2]):
         raise HTTPException(
             403, "Verify the sender domain before sending live messages"
@@ -1666,11 +1489,23 @@ def _check_live(
 
 @router.post("/messages", status_code=202)
 def submit_message(request: Request, data: SendInput) -> dict[str, str]:
+    return _submit_message(request, data)
+
+
+@router.post("/dashboard/messages", status_code=202, include_in_schema=False)
+def submit_dashboard_message(request: Request, data: SendInput, tenant_id: Owner) -> dict[str, str]:
+    return _submit_message(request, data, owner_id=tenant_id)
+
+
+def _submit_message(
+    request: Request, data: SendInput, *, owner_id: str | None = None
+) -> dict[str, str]:
     body_hash = hashlib.sha256(data.model_dump_json().encode("utf-8")).hexdigest()
     status = "sandboxed" if data.mode == "sandbox" else "queued"
     settings = _settings(request)
     with _db(request).transaction() as connection:
-        tenant_id = require_api_key(request, connection)
+        tenant_id = require_api_key(request, connection) if owner_id is None else owner_id
+        actor = "api_key" if owner_id is None else "owner"
         values = request.headers.getlist("idempotency-key")
         if len(values) != 1 or not _IDEMPOTENCY_KEY.fullmatch(values[0]):
             raise HTTPException(400, "A valid Idempotency-Key header is required")
@@ -1686,79 +1521,76 @@ def submit_message(request: Request, data: SendInput) -> dict[str, str]:
                 )
             return {"id": existing["message_id"], "status": status}
 
-        now = int(time.time())
-        if data.mode == "live":
-            _check_live(connection, settings, tenant_id, data, now)
-        if is_suppressed(connection, tenant_id, data.recipient):
-            raise HTTPException(409, "Recipient is suppressed")
-        if data.mode == "live":
-            limit_row = connection.execute(
-                "SELECT created_at FROM messages WHERE status != 'sandboxed' AND created_at > ? "
-                "ORDER BY created_at DESC LIMIT 1 OFFSET ?",
-                (now - _DAY_SECONDS, _LIVE_DAILY_LIMIT - 1),
-            ).fetchone()
-            if limit_row is not None:
-                raise HTTPException(
-                    429,
-                    "Live pilot daily limit reached",
-                    headers={
-                        "Retry-After": str(limit_row["created_at"] + _DAY_SECONDS - now)
-                    },
-                )
-        recent_count, oldest = connection.execute(
-            "SELECT COUNT(*), MIN(created_at) FROM messages WHERE tenant_id = ? AND created_at > ?",
-            (tenant_id, now - 60),
-        ).fetchone()
-        if recent_count >= settings.send_rate_limit:
-            delay = 60 if oldest is None else max(1, oldest + 60 - now)
-            raise HTTPException(
-                429, "Send rate limit reached", headers={"Retry-After": str(delay)}
-            )
-        limit = (
-            settings.sandbox_monthly_limit
-            if data.mode == "sandbox"
-            else settings.live_monthly_limit
-        )
-        if (
-            limit == 0
-            or not connection.execute(
-                "INSERT INTO monthly_usage (tenant_id, month, mode, used) VALUES (?, ?, ?, 1) "
-                "ON CONFLICT(tenant_id, month, mode) DO UPDATE SET used = used + 1 WHERE used < ?",
-                (tenant_id, _month(now), data.mode, limit),
-            ).rowcount
-        ):
-            raise HTTPException(429, "Monthly send quota reached")
-        message_id = str(uuid4())
-        connection.execute(
-            "INSERT INTO messages (id, tenant_id, sender, recipient, subject, text, status, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                message_id,
-                tenant_id,
-                data.sender,
-                data.recipient,
-                data.subject,
-                data.text,
-                status,
-                now,
-                now,
-            ),
+        message_id, status = _admit_message(
+            connection, settings, tenant_id, data, int(time.time()), actor=actor
         )
         connection.execute(
             "INSERT INTO message_idempotency (tenant_id, idempotency_key, body_hash, message_id) VALUES (?, ?, ?, ?)",
             (tenant_id, key, body_hash, message_id),
         )
-        record_audit(
-            connection,
-            tenant_id,
-            "api_key",
-            "message.submitted",
-            "message",
-            message_id,
-            {"mode": data.mode, "status": status},
-            now,
-        )
     return {"id": message_id, "status": status}
+
+
+def _admit_message(
+    connection: sqlite3.Connection,
+    settings: Settings,
+    tenant_id: str,
+    data: SendInput,
+    now: int,
+    *,
+    actor: str,
+) -> tuple[str, str]:
+    status = "sandboxed" if data.mode == "sandbox" else "queued"
+    if data.mode == "live":
+        _check_live(connection, settings, tenant_id, data.sender, data.recipient)
+    if is_suppressed(connection, tenant_id, data.recipient):
+        raise HTTPException(409, "Recipient is suppressed")
+    if data.mode == "live":
+        limit_row = connection.execute(
+            "SELECT created_at FROM messages WHERE status != 'sandboxed' AND created_at > ? "
+            "ORDER BY created_at DESC LIMIT 1 OFFSET ?",
+            (now - _DAY_SECONDS, _LIVE_DAILY_LIMIT - 1),
+        ).fetchone()
+        if limit_row is not None:
+            raise HTTPException(
+                429,
+                "Live pilot daily limit reached",
+                headers={"Retry-After": str(limit_row["created_at"] + _DAY_SECONDS - now)},
+            )
+    recent_count, oldest = connection.execute(
+        "SELECT COUNT(*), MIN(created_at) FROM messages WHERE tenant_id = ? AND created_at > ?",
+        (tenant_id, now - 60),
+    ).fetchone()
+    if recent_count >= settings.send_rate_limit:
+        delay = 60 if oldest is None else max(1, oldest + 60 - now)
+        raise HTTPException(
+            429, "Send rate limit reached", headers={"Retry-After": str(delay)}
+        )
+    limit = (
+        settings.sandbox_monthly_limit
+        if data.mode == "sandbox"
+        else settings.live_monthly_limit
+    )
+    if (
+        limit == 0
+        or not connection.execute(
+            "INSERT INTO monthly_usage (tenant_id, month, mode, used) VALUES (?, ?, ?, 1) "
+            "ON CONFLICT(tenant_id, month, mode) DO UPDATE SET used = used + 1 WHERE used < ?",
+            (tenant_id, _month(now), data.mode, limit),
+        ).rowcount
+    ):
+        raise HTTPException(429, "Monthly send quota reached")
+    message_id = str(uuid4())
+    connection.execute(
+        "INSERT INTO messages (id, tenant_id, sender, recipient, subject, text, status, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (message_id, tenant_id, data.sender, data.recipient, data.subject, data.text, status, now, now),
+    )
+    record_audit(
+        connection, tenant_id, actor, "message.submitted", "message", message_id,
+        {"mode": data.mode, "status": status}, now,
+    )
+    return message_id, status
 
 
 @router.get("/setup/status")
@@ -1766,19 +1598,19 @@ def setup_status(request: Request, principal: Workspace) -> dict[str, object]:
     settings = _settings(request)
     db = _db(request)
     tenant_id = principal[0]
-    with db.connect() as connection:
+    with closing(db.connect()) as connection:
         verified = connection.execute(
             "SELECT domain FROM sending_domains WHERE tenant_id = ? AND verified_at IS NOT NULL ORDER BY domain ASC LIMIT 1",
             (tenant_id,),
         ).fetchone()
-        key = connection.execute("SELECT 1 FROM api_keys WHERE tenant_id = ? LIMIT 1", (tenant_id,)).fetchone()
+        key = connection.execute(
+            "SELECT 1 FROM api_keys WHERE tenant_id = ? AND expires_at > ? LIMIT 1",
+            (tenant_id, int(time.time())),
+        ).fetchone()
         domain = connection.execute("SELECT domain FROM sending_domains WHERE tenant_id = ? ORDER BY domain ASC LIMIT 1", (tenant_id,)).fetchone()
-        workflow_count = connection.execute("SELECT COUNT(*) FROM workflows WHERE tenant_id = ?", (tenant_id,)).fetchone()[0]
         last_audit = connection.execute("SELECT created_at FROM audit_logs WHERE tenant_id = ? ORDER BY created_at DESC, id DESC LIMIT 1", (tenant_id,)).fetchone()
     bootstrap_path = "/v1/bootstrap/cloudflare"
     missing = []
-    if not key:
-        missing.append("Create an API key")
     if not domain:
         missing.append("Add and verify a sender domain")
     elif not verified:
@@ -1788,13 +1620,10 @@ def setup_status(request: Request, principal: Workspace) -> dict[str, object]:
     if not settings.live_pilot:
         missing.append("Configure live pilot/DKIM/transport env and confirm PTR+port25+MTA")
     checks = [
-        {"id": "api_key", "label": "API key created", "ok": bool(key), "detail": "Create a key for API/CLI access."},
         {"id": "domain", "label": "Sender domain added", "ok": bool(domain), "detail": "Add the domain you will send from."},
         {"id": "domain_verified", "label": "Domain ownership verified", "ok": bool(verified), "detail": "Verify DNS ownership proof before live use."},
-        {"id": "dns_bootstrap", "label": "DNS bootstrap available", "ok": True, "detail": "Cloudflare DNS + DKIM artifacts can be generated via safe bootstrap."},
-        {"id": "ptr_mta", "label": "PTR/FCrDNS + MTA ready (operator)", "ok": bool(settings.live_pilot), "detail": "Needs VPS/provider access: PTR, port 25, Postfix/OpenDKIM, env config."},
         {"id": "live_gate", "label": "Live sending explicitly enabled", "ok": settings.live_sending, "detail": "Live send stays off until operator enables after checks."},
-        {"id": "automation", "label": "Automation configured", "ok": workflow_count > 0, "detail": "Optional: create workflows and keep autonomy timer enabled."},
+        {"id": "ptr_mta", "label": "Live sender configured (operator)", "ok": bool(settings.live_pilot), "detail": "Confirm PTR, port 25, verified STARTTLS and the sender signing setup on the VPS."},
     ]
     passed = sum(1 for c in checks if c["ok"])
     readiness = round((passed / len(checks)) * 100)
@@ -1815,7 +1644,7 @@ def setup_status(request: Request, principal: Workspace) -> dict[str, object]:
         "has_verified_domain": bool(verified),
         "verified_domain": str(verified["domain"]) if verified else None,
         "readiness_score": readiness,
-        "readiness_label": "live-ready" if readiness == 100 else "sandbox-ready" if bool(key) else "starting",
+        "readiness_label": "live-ready" if readiness == 100 else "sandbox-ready",
         "next_action": next_action,
         "last_activity_at": last_audit["created_at"] if last_audit else None,
         "mission": checks,
@@ -1857,39 +1686,6 @@ def setup_status(request: Request, principal: Workspace) -> dict[str, object]:
             "Port 25 and VPS MTA execution depend on VPS/provider access; live send stays operator-gated.",
         ],
     }
-
-
-@router.post("/tenants", status_code=201)
-def create_tenant(request: Request, data: NamedInput) -> dict[str, str]:
-    """Create a new tenant/workspace. Returns tenant_id and sets up defaults."""
-    now = int(time.time())
-    tenant_id = str(uuid4())
-    with _db(request).transaction() as connection:
-        # Check if tenant already exists (by email uniqueness)
-        existing = connection.execute(
-            "SELECT id FROM tenants WHERE email = ?", (data.name,)
-        ).fetchone()
-        if existing:
-            raise HTTPException(409, "A tenant with this email already exists")
-        connection.execute(
-            "INSERT INTO tenants (id, name, email) VALUES (?, ?, ?) ON CONFLICT(email) DO NOTHING",
-            (tenant_id, data.name, data.name),
-        )
-        connection.execute(
-            "INSERT INTO owner_credentials (tenant_id, salt, password_hash) VALUES (?, ?, ?)",
-            (tenant_id, *new_password("Postline2024")),  # Default password set at creation
-        )
-        record_audit(
-            connection,
-            tenant_id,
-            "owner",
-            "tenant.created",
-            "tenant",
-            tenant_id,
-            {"name": data.name},
-            now,
-        )
-    return {"id": tenant_id, "name": data.name}
 
 
 @router.post("/warmup/schedule")
@@ -1964,6 +1760,14 @@ def warmup_status(request: Request) -> dict[str, object]:
     }
 
 
+@router.get("/ready", include_in_schema=False)
+def readiness(request: Request, response: Response) -> dict[str, str]:
+    if not _db(request).is_ready():
+        response.status_code = 503
+        return {"status": "unavailable"}
+    return {"status": "ok"}
+
+
 @router.get("/health")
 def health(request: Request, tenant_id: Owner) -> dict[str, object]:
     """Service health summary for the monitoring dashboard."""
@@ -1976,7 +1780,6 @@ def _health_check(request: Request) -> dict[str, object]:
     with closing(_db(request).connect()) as connection:
         checks = {
             "database": bool(connection.execute("SELECT 1").fetchone()),
-            "billing": bool(settings.stripe_secret_key and settings.stripe_price_id),
             "live_sending": bool(settings.live_pilot),
             "ai": settings.ai_provider == "local" or bool(settings.ai_api_key),
         }
@@ -2019,12 +1822,29 @@ def analytics_summary(request: Request, tenant_id: Owner) -> dict[str, object]:
                 (tenant_id, now - 14 * _DAY_SECONDS),
             )
         ]
+        engagement = {
+            "opens": {"human": 0, "machine": 0, "unknown": 0},
+            "clicks": {"human": 0, "machine": 0, "unknown": 0},
+            "feedback": {"delivered": 0, "bounced": 0, "complained": 0},
+        }
+        for event, actor, count in connection.execute(
+            "SELECT e.type, CASE WHEN trim(e.user_agent) = '' THEN 'unknown' ELSE e.actor END, COUNT(*) "
+            "FROM events AS e JOIN messages AS m ON m.tenant_id = e.tenant_id AND m.id = e.message_id "
+            "WHERE e.tenant_id = ? AND e.created_at > ? AND m.status != 'sandboxed' "
+            "AND e.type IN ('opened', 'clicked', 'delivered', 'bounced', 'complained') GROUP BY 1, 2",
+            (tenant_id, since),
+        ):
+            if event in ("opened", "clicked"):
+                engagement["opens" if event == "opened" else "clicks"][actor] = count
+            else:
+                engagement["feedback"][event] += count
     return {
         "window_days": 7,
         "messages_by_status": totals,
         "human_events": human,
         "machine_events": int(machine),
         "message_series_14d": list(reversed(series)),
+        "engagement": engagement,
     }
 
 
@@ -2048,7 +1868,7 @@ def stats(request: Request, tenant_id: Owner) -> dict[str, object]:
             (tenant_id,),
         ).fetchone()[0]
         suppressed = connection.execute(
-            "SELECT COUNT(*) FROM suppressions WHERE tenant_id = ?", (tenant_id,)
+            "SELECT COUNT(*) FROM effective_suppressions WHERE tenant_id = ?", (tenant_id,)
         ).fetchone()[0]
     return {
         "messages": by_status,
@@ -2440,7 +2260,7 @@ def _analytics_answer(
         note = "Domain verification has no time window or stream dimension."
     elif metric == "suppressed":
         count = connection.execute(
-            "SELECT COUNT(*) FROM suppressions WHERE tenant_id = ?", (tenant_id,)
+            "SELECT COUNT(*) FROM effective_suppressions WHERE tenant_id = ?", (tenant_id,)
         ).fetchone()[0]
         breakdown = None
         note = "Suppressions are current-state, not time-windowed."
@@ -2731,44 +2551,19 @@ def ai_spam_score(request: Request, workspace: Workspace, data: SendInput) -> di
 
 
 @router.post("/complaints")
-def receive_complaint(request: Request, data: ComplaintReport) -> dict[str, str]:
-    """Receive abuse reports from Gmail Postmaster/SMTP Feedback Loop."""
-    now = int(time.time())
-    tenant_id, _ = workspace
-    complained_emails: list[str] = []
-
-    # Parse the complaint report - handle both single and batch reports
+def receive_complaint(request: Request, workspace: Workspace, data: ComplaintReport) -> dict[str, object]:
+    tenant_id, actor = workspace
     with _db(request).transaction() as connection:
-        # Add each complained email to suppressions table
-        for email in [data.recipient]:
-            # Check if already suppressed
-            existing = connection.execute(
-                "SELECT id FROM suppressions WHERE email = ?", (email,)
-            ).fetchone()
-            if not existing:
-                connection.execute(
-                    "INSERT INTO suppressions (email, reason, created_at) VALUES (?, 'complaint', ?)",
-                    (email, now),
-                )
-                complained_emails.append(email)
-                record_audit(
-                    connection,
-                    tenant_id,
-                    "api_key",
-                    "complaint.received",
-                    "suppression",
-                    email,
-                    {"complainant_domain": data.complainant_domain,
-                     "complainant_email": data.complainant_email,
-                     "signal_type": data.signal_type},
-                    now,
-                )
-
-    return {
-        "acknowledged": True,
-        "complained_emails": complained_emails,
-        "message": f"{len(complained_emails)} email(s) added to suppression list",
-    }
+        inserted = connection.execute(
+            """INSERT INTO recipient_blocks (tenant_id, email, status) VALUES (?, ?, 'complained')
+               ON CONFLICT (tenant_id, email) DO NOTHING""",
+            (tenant_id, data.recipient),
+        )
+        if inserted.rowcount:
+            record_audit(
+                connection, tenant_id, actor, "complaint.received", "suppression", data.recipient
+            )
+    return {"acknowledged": True, "complained_emails": [data.recipient] if inserted.rowcount else []}
 
 
 def _ai_preview(output: str) -> str:
@@ -3127,6 +2922,17 @@ def _contact_row(row: sqlite3.Row) -> dict[str, object]:
     return d
 
 
+def _contact_status(
+    connection: sqlite3.Connection, tenant_id: str, email: str, requested: str,
+    existing: sqlite3.Row | None = None,
+) -> str:
+    if requested != "subscribed":
+        return requested
+    if existing is not None and existing["status"] != "subscribed":
+        return str(existing["status"])
+    return recipient_block_status(connection, tenant_id, email) or requested
+
+
 @router.get("/contacts")
 def list_contacts(request: Request, tenant_id: Owner) -> list[dict[str, object]]:
     with closing(_db(request).connect()) as connection:
@@ -3143,19 +2949,20 @@ def create_contact(request: Request, tenant_id: Owner, data: ContactInput) -> di
     contact_id = str(uuid4())
     attrs = json.dumps(data.attributes or {}, separators=(",", ":"), ensure_ascii=False)
     with _db(request).transaction() as connection:
-        row = connection.execute("SELECT id FROM contacts WHERE tenant_id=? AND email=?", (tenant_id, data.email)).fetchone()
+        row = connection.execute("SELECT id, status FROM contacts WHERE tenant_id=? AND email=?", (tenant_id, data.email)).fetchone()
+        status = _contact_status(connection, tenant_id, data.email, data.status, row)
         if row:
             connection.execute(
                 "UPDATE contacts SET name=?, status=?, attributes=?, updated_at=? WHERE tenant_id=? AND email=?",
-                (data.name, data.status, attrs, now, tenant_id, data.email),
+                (data.name, status, attrs, now, tenant_id, data.email),
             )
             contact_id = row["id"]
         else:
             connection.execute(
                 "INSERT INTO contacts (id, tenant_id, email, name, status, attributes, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)",
-                (contact_id, tenant_id, data.email, data.name, data.status, attrs, now, now),
+                (contact_id, tenant_id, data.email, data.name, status, attrs, now, now),
             )
-        record_audit(connection, tenant_id, "owner", "contact.upserted", "contact", contact_id, {"email": data.email, "status": data.status}, now)
+        record_audit(connection, tenant_id, "owner", "contact.upserted", "contact", contact_id, {"email": data.email, "status": status}, now)
         out = connection.execute("SELECT id, email, name, status, attributes, created_at, updated_at FROM contacts WHERE tenant_id=? AND id=?", (tenant_id, contact_id)).fetchone()
     return _contact_row(out)
 
@@ -3186,7 +2993,8 @@ def import_contacts(request: Request, tenant_id: Owner, data: ContactImportInput
             status = (row.get("status") or data.default_status).strip().lower()
             if status not in ("subscribed", "unsubscribed", "bounced", "complained"):
                 status = data.default_status
-            existing = connection.execute("SELECT id FROM contacts WHERE tenant_id=? AND email=?", (tenant_id, email)).fetchone()
+            existing = connection.execute("SELECT id, status FROM contacts WHERE tenant_id=? AND email=?", (tenant_id, email)).fetchone()
+            status = _contact_status(connection, tenant_id, email, status, existing)
             if existing:
                 connection.execute("UPDATE contacts SET name=COALESCE(NULLIF(?,''),name), status=?, updated_at=? WHERE tenant_id=? AND id=?",
                                    (name, status, now, tenant_id, existing["id"]))
@@ -3260,8 +3068,9 @@ def add_audience_member(request: Request, tenant_id: Owner, audience_id: str, da
             contact = connection.execute("SELECT id,email,status FROM contacts WHERE tenant_id=? AND email=?", (tenant_id, data.email)).fetchone()
         if contact is None and data.email:
             cid = str(uuid4())
-            connection.execute("INSERT INTO contacts (id,tenant_id,email,name,status,attributes,created_at,updated_at) VALUES (?,?,?,'','subscribed','{}',?,?)",
-                               (cid, tenant_id, data.email, now, now))
+            status = _contact_status(connection, tenant_id, data.email, "subscribed")
+            connection.execute("INSERT INTO contacts (id,tenant_id,email,name,status,attributes,created_at,updated_at) VALUES (?,?,?,'',?,'{}',?,?)",
+                               (cid, tenant_id, data.email, status, now, now))
             contact = connection.execute("SELECT id,email,status FROM contacts WHERE tenant_id=? AND id=?", (tenant_id, cid)).fetchone()
         if contact is None:
             raise HTTPException(404, "Contact not found")
@@ -3287,18 +3096,43 @@ def list_audience_members(request: Request, tenant_id: Owner, audience_id: str) 
     return [dict(r) for r in rows]
 
 
+def _campaign_stats(
+    connection: sqlite3.Connection, tenant_id: str, campaign_ids: list[str]
+) -> dict[str, dict[str, int]]:
+    if not campaign_ids:
+        return {}
+    placeholders = ",".join("?" for _ in campaign_ids)
+    rows = connection.execute(
+        f"""SELECT cm.campaign_id,
+                   CASE WHEN m.status = 'submitted' THEN COALESCE(p.status, 'accepted_by_mx')
+                        ELSE COALESCE(m.status, cm.status) END AS outcome,
+                   COUNT(*) AS n
+            FROM campaign_messages cm
+            LEFT JOIN messages m ON m.id = cm.message_id AND m.tenant_id = cm.tenant_id
+            LEFT JOIN postfix_deliveries p ON p.message_id = m.id
+            WHERE cm.tenant_id = ? AND cm.campaign_id IN ({placeholders})
+            GROUP BY cm.campaign_id, outcome""",
+        (tenant_id, *campaign_ids),
+    )
+    stats: dict[str, dict[str, int]] = {}
+    for row in rows:
+        stats.setdefault(row["campaign_id"], {})[row["outcome"]] = row["n"]
+    return stats
+
+
+def _campaign_summary(row: sqlite3.Row, stats: dict[str, int]) -> dict[str, object]:
+    return {**dict(row), "total_targets": sum(stats.values()), "stats": stats}
+
+
 @router.get("/campaigns")
 def list_campaigns(request: Request, tenant_id: Owner) -> list[dict[str, object]]:
     with closing(_db(request).connect()) as connection:
         rows = connection.execute(
-            """SELECT c.*, 
-                      (SELECT COUNT(*) FROM campaign_messages cm WHERE cm.campaign_id=c.id) AS total_targets,
-                      (SELECT COUNT(*) FROM campaign_messages cm WHERE cm.campaign_id=c.id AND cm.status IN ('queued','sandboxed','submitted')) AS sent_count,
-                      (SELECT COUNT(*) FROM campaign_messages cm WHERE cm.campaign_id=c.id AND cm.status='failed') AS failed_count
-               FROM campaigns c WHERE c.tenant_id=? ORDER BY c.updated_at DESC, c.id DESC LIMIT 200""",
+            "SELECT * FROM campaigns WHERE tenant_id=? ORDER BY updated_at DESC, id DESC LIMIT 200",
             (tenant_id,),
         ).fetchall()
-    return [dict(r) for r in rows]
+        stats = _campaign_stats(connection, tenant_id, [row["id"] for row in rows])
+    return [_campaign_summary(row, stats.get(row["id"], {})) for row in rows]
 
 
 @router.post("/campaigns", status_code=201)
@@ -3321,101 +3155,96 @@ def create_campaign(request: Request, tenant_id: Owner, data: CampaignInput) -> 
         )
         record_audit(connection, tenant_id, "owner", "campaign.created", "campaign", campaign_id, {"name": data.name}, now)
         row = connection.execute("SELECT * FROM campaigns WHERE tenant_id=? AND id=?", (tenant_id, campaign_id)).fetchone()
-    d = dict(row)
-    d["total_targets"] = 0
-    d["sent_count"] = 0
-    d["failed_count"] = 0
-    return d
+    return _campaign_summary(row, {})
 
 
-def _enqueue_campaign_messages(connection: sqlite3.Connection, tenant_id: str, campaign: sqlite3.Row) -> int:
+def _enqueue_campaign_messages(connection: sqlite3.Connection, tenant_id: str, campaign: sqlite3.Row, now: int) -> None:
     audience_id = campaign["audience_id"]
     if not audience_id:
-        return 0
+        return
     rows = connection.execute(
         """SELECT c.id as contact_id, c.email
            FROM audience_members m JOIN contacts c ON c.id=m.contact_id AND c.tenant_id=m.tenant_id
            WHERE m.tenant_id=? AND m.audience_id=? AND c.status='subscribed'""",
         (tenant_id, audience_id),
     ).fetchall()
-    now = int(time.time())
-    n = 0
-    for r in rows:
-        cm_id = str(uuid4())
-        try:
-            connection.execute(
-                """INSERT INTO campaign_messages (id,campaign_id,tenant_id,contact_id,message_id,recipient,status,error,created_at,updated_at)
-                   VALUES (?,?,?,?,NULL,?,'pending','',?,?)""",
-                (cm_id, campaign["id"], tenant_id, r["contact_id"], r["email"], now, now),
-            )
-            n += 1
-        except sqlite3.IntegrityError:
-            pass
-    return n
+    connection.executemany(
+        """INSERT INTO campaign_messages (id,campaign_id,tenant_id,contact_id,message_id,recipient,status,error,created_at,updated_at)
+           VALUES (?,?,?,?,NULL,?,'pending','',?,?)
+           ON CONFLICT (campaign_id, recipient) DO NOTHING""",
+        ((str(uuid4()), campaign["id"], tenant_id, row["contact_id"], row["email"], now, now) for row in rows),
+    )
 
 
 @router.post("/campaigns/{campaign_id}/send")
 def send_campaign(request: Request, tenant_id: Owner, campaign_id: str, data: CampaignSendInput) -> dict[str, object]:
     settings = _settings(request)
     now = int(time.time())
-    sent = failed = skipped = 0
+    counts = {"queued": 0, "sandboxed": 0, "failed": 0, "skipped": 0}
+    paused_reason = None
     with _db(request).transaction() as connection:
         campaign = connection.execute("SELECT * FROM campaigns WHERE tenant_id=? AND id=?", (tenant_id, campaign_id)).fetchone()
         if not campaign:
             raise HTTPException(404, "Campaign not found")
         if not campaign["audience_id"]:
             raise HTTPException(400, "Campaign has no audience")
-        _enqueue_campaign_messages(connection, tenant_id, campaign)
+        if data.mode == "live":
+            _check_live(connection, settings, tenant_id, campaign["from_email"])
+            if not campaign["text_body"].strip() or campaign["html_body"] or campaign["reply_to"]:
+                raise HTTPException(422, "Live campaigns currently support plain text without a custom Reply-To")
+        body = campaign["text_body"] or campaign["html_body"][:500] or "(campaign)"
+        _enqueue_campaign_messages(connection, tenant_id, campaign, now)
         connection.execute("UPDATE campaigns SET status='sending', started_at=COALESCE(started_at,?), updated_at=? WHERE tenant_id=? AND id=?",
                            (now, now, tenant_id, campaign_id))
-        targets = connection.execute(
-            """SELECT id, recipient, contact_id FROM campaign_messages
+        counts["skipped"] = connection.execute(
+            """UPDATE campaign_messages SET status='skipped', error='suppressed', updated_at=?
                WHERE tenant_id=? AND campaign_id=? AND status='pending'
-               ORDER BY created_at ASC LIMIT ?""",
+               AND EXISTS (
+                   SELECT 1 FROM effective_suppressions s
+                   WHERE s.tenant_id=campaign_messages.tenant_id AND s.email=campaign_messages.recipient COLLATE NOCASE
+               )""",
+            (now, tenant_id, campaign_id),
+        ).rowcount
+        targets = connection.execute(
+            """SELECT id, recipient FROM campaign_messages
+               WHERE tenant_id=? AND campaign_id=? AND status='pending'
+               ORDER BY created_at ASC, id ASC LIMIT ?""",
             (tenant_id, campaign_id, data.limit),
         ).fetchall()
-        for t in targets:
-            recipient = t["recipient"]
-            if is_suppressed(connection, tenant_id, recipient):
-                connection.execute("UPDATE campaign_messages SET status='skipped', error='suppressed', updated_at=? WHERE id=?", (now, t["id"]))
-                skipped += 1
-                continue
-            status = "sandboxed" if data.mode == "sandbox" else "queued"
+        for target in targets:
             try:
-                if data.mode == "live":
-                    _check_live(connection, settings, tenant_id, SendInput(sender=campaign["from_email"], recipient=recipient, subject=campaign["subject"], text=campaign["text_body"] or "(html campaign)", mode="live"), now)
-                recent_count, _oldest = connection.execute(
-                    "SELECT COUNT(*), MIN(created_at) FROM messages WHERE tenant_id = ? AND created_at > ?",
-                    (tenant_id, now - 60),
-                ).fetchone()
-                if recent_count >= settings.send_rate_limit:
-                    break
-                limit = settings.sandbox_monthly_limit if data.mode == "sandbox" else settings.live_monthly_limit
-                if limit == 0 or not connection.execute(
-                    "INSERT INTO monthly_usage (tenant_id, month, mode, used) VALUES (?, ?, ?, 1) "
-                    "ON CONFLICT(tenant_id, month, mode) DO UPDATE SET used = used + 1 WHERE used < ?",
-                    (tenant_id, _month(now), data.mode, limit),
-                ).rowcount:
-                    break
-                message_id = str(uuid4())
-                connection.execute(
-                    "INSERT INTO messages (id, tenant_id, sender, recipient, subject, text, status, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
-                    (message_id, tenant_id, campaign["from_email"], recipient, campaign["subject"], campaign["text_body"] or (campaign["html_body"][:500] if campaign["html_body"] else "(campaign)"), status, now, now),
+                message = SendInput(
+                    sender=campaign["from_email"], recipient=target["recipient"],
+                    subject=campaign["subject"], text=body, mode=data.mode,
                 )
-                connection.execute("UPDATE campaign_messages SET message_id=?, status=?, error='', updated_at=? WHERE id=?", (message_id, status, now, t["id"]))
-                sent += 1
-            except HTTPException as e:
-                connection.execute("UPDATE campaign_messages SET status='failed', error=?, updated_at=? WHERE id=?", (str(e.detail)[:300], now, t["id"]))
-                failed += 1
-            except Exception as e:
-                connection.execute("UPDATE campaign_messages SET status='failed', error=?, updated_at=? WHERE id=?", (str(e)[:300], now, t["id"]))
-                failed += 1
+            except ValueError:
+                raise HTTPException(422, "Campaign message does not meet the send requirements") from None
+            try:
+                message_id, status = _admit_message(connection, settings, tenant_id, message, now, actor="owner")
+            except HTTPException as exc:
+                if exc.status_code == 429:
+                    paused_reason = str(exc.detail)
+                    break
+                if exc.status_code not in (403, 409):
+                    raise
+                status = "skipped" if exc.status_code == 409 else "failed"
+                connection.execute(
+                    "UPDATE campaign_messages SET status=?, error=?, updated_at=? WHERE id=?",
+                    (status, str(exc.detail), now, target["id"]),
+                )
+            else:
+                connection.execute(
+                    "UPDATE campaign_messages SET message_id=?, status=?, error='', updated_at=? WHERE id=?",
+                    (message_id, status, now, target["id"]),
+                )
+            counts[status] += 1
         remaining = connection.execute("SELECT COUNT(*) FROM campaign_messages WHERE tenant_id=? AND campaign_id=? AND status='pending'", (tenant_id, campaign_id)).fetchone()[0]
         final_status = 'sent' if remaining == 0 else 'sending'
         connection.execute("UPDATE campaigns SET status=?, completed_at=?, updated_at=? WHERE tenant_id=? AND id=?",
                            (final_status, now if remaining == 0 else None, now, tenant_id, campaign_id))
-        record_audit(connection, tenant_id, "owner", "campaign.sent", "campaign", campaign_id, {"mode": data.mode, "sent": sent, "failed": failed, "skipped": skipped, "remaining": remaining}, now)
-    return {"campaign_id": campaign_id, "sent": sent, "failed": failed, "skipped": skipped, "remaining": remaining, "mode": data.mode}
+        result = {"mode": data.mode, **counts, "remaining": remaining, "paused_reason": paused_reason}
+        record_audit(connection, tenant_id, "owner", "campaign.batch_processed", "campaign", campaign_id, result, now)
+    return {"campaign_id": campaign_id, **result}
 
 
 @router.get("/campaigns/{campaign_id}")
@@ -3424,13 +3253,8 @@ def get_campaign(request: Request, tenant_id: Owner, campaign_id: str) -> dict[s
         row = connection.execute("SELECT * FROM campaigns WHERE tenant_id=? AND id=?", (tenant_id, campaign_id)).fetchone()
         if not row:
             raise HTTPException(404, "Campaign not found")
-        stats = connection.execute(
-            """SELECT status, COUNT(*) as n FROM campaign_messages WHERE tenant_id=? AND campaign_id=? GROUP BY status""",
-            (tenant_id, campaign_id),
-        ).fetchall()
-    d = dict(row)
-    d["stats"] = {r["status"]: r["n"] for r in stats}
-    return d
+        stats = _campaign_stats(connection, tenant_id, [campaign_id])
+    return _campaign_summary(row, stats.get(campaign_id, {}))
 
 
 async def validation_error(request: Request, exc: Exception) -> JSONResponse:
@@ -3440,21 +3264,19 @@ async def validation_error(request: Request, exc: Exception) -> JSONResponse:
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
-    from .billing import init_billing
-    from .billing import router as billing_router
     from .dashboard import router as dashboard_router
 
     settings = settings if settings is not None else Settings.from_env()
     db = Database(settings.db_path)
     db.initialize()
-    init_billing(db)
 
-    app = FastAPI(title="Transactional Mail SaaS", redirect_slashes=False)
+    app = FastAPI(title="PostLineOs", redirect_slashes=False)
     app.state.db = db
     app.state.settings = settings
     app.add_middleware(ApiProtection)
+    if settings.trust_loopback_proxy:
+        app.add_middleware(ProxyHeadersMiddleware, trusted_hosts="127.0.0.1")
     app.add_exception_handler(RequestValidationError, validation_error)
     app.include_router(router)
-    app.include_router(billing_router)
     app.include_router(dashboard_router)
     return app

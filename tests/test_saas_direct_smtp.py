@@ -42,7 +42,8 @@ _SECURE = (
     b"354 data\r\n",
     b"250 accepted\r\n",
 )
-_POSTFIX = _PLAIN[:1] + _SECURE[:-1] + (b"250 2.0.0 Ok: queued as FIXTURE\r\n",)
+_QUEUE_ID = "3Pt2mN2VXxznjll"
+_POSTFIX = _PLAIN[:1] + _SECURE[:-1] + (f"250 2.0.0 Ok: queued as {_QUEUE_ID}\r\n".encode(),)
 
 
 class FakeSocket:
@@ -136,6 +137,7 @@ class DirectSMTPTest(unittest.TestCase):
                 "ssl",
                 SimpleNamespace(
                     SSLContext=self.tls_factory,
+                    SSLCertVerificationError=ssl.SSLCertVerificationError,
                     TLSVersion=ssl.TLSVersion,
                     PROTOCOL_TLS_CLIENT=ssl.PROTOCOL_TLS_CLIENT,
                 ),
@@ -208,8 +210,8 @@ class DirectSMTPTest(unittest.TestCase):
         *,
         sender: str = _SENDER,
         recipient: str = _RECIPIENT,
-    ) -> None:
-        self.transport.send(
+    ) -> str | None:
+        return self.transport.send(
             message if message is not None else self.message(),
             sender=sender,
             recipient=recipient,
@@ -286,6 +288,59 @@ class DirectSMTPTest(unittest.TestCase):
         self.assertEqual(self.transport.probe_recipient(_RECIPIENT), (_MX, _TARGET))
         self.wrap_socket.assert_called_once_with(self.plain, server_hostname=_MX)
         self.assertEqual(self.secure.sent, [b"EHLO outbound.sender.example\r\n"])
+
+    def test_operator_probe_uses_only_recipient_dns_and_sends_no_envelope(self) -> None:
+        result = direct_smtp.probe_smtp("DEST.EXAMPLE.", source_ip=_SOURCE, ehlo=_EHLO)
+        self.assertEqual(
+            result, direct_smtp.SMTPProbeResult("dest.example", "verified", _MX, _TARGET)
+        )
+        self.assertEqual(self.resolver.resolve.call_count, 2)
+        self.plain.bind.assert_called_once_with((_SOURCE, 0))
+        self.plain.connect.assert_called_once_with((_TARGET, 25))
+        self.wrap_socket.assert_called_once_with(self.plain, server_hostname=_MX)
+        self.assertEqual(self.plain.sent, [f"EHLO {_EHLO}\r\n".encode(), b"STARTTLS\r\n"])
+        self.assertEqual(self.secure.sent, [f"EHLO {_EHLO}\r\n".encode()])
+
+    def test_operator_probe_distinguishes_route_and_tls_failures(self) -> None:
+        def probe(domain: str = "dest.example") -> direct_smtp.SMTPProbeResult:
+            return direct_smtp.probe_smtp(domain, source_ip=_SOURCE, ehlo=_EHLO)
+
+        self.assertEqual(probe("missing.example").stage, "dns")
+        self.sock_factory.assert_not_called()
+
+        self.plain.bind.side_effect = OSError(_SECRET)
+        self.assertEqual(probe().stage, "source_bind")
+        self.plain.connect.assert_not_called()
+
+        self.setup_sockets()
+        self.plain.connect.side_effect = TimeoutError(_SECRET)
+        self.assertEqual(probe().stage, "tcp_connect")
+
+        self.setup_sockets(plain=(b"220 greeting\r\n", b"250 peer\r\n"))
+        no_tls = probe()
+        self.assertEqual(no_tls.stage, "starttls_capability")
+        self.assertEqual((no_tls.mx, no_tls.target), (_MX, _TARGET))
+        self.assertEqual(len(self.plain.sent), 1)
+        self.wrap_socket.assert_not_called()
+
+        self.setup_sockets(plain=_PLAIN[:-1] + (b"454 private fixture data\r\n",))
+        refused = probe()
+        self.assertEqual((refused.stage, refused.smtp_code), ("starttls_command", 454))
+        self.assertEqual(refused.error, "SMTP STARTTLS rejected")
+
+        self.setup_sockets()
+        self.wrap_socket.side_effect = ssl.SSLCertVerificationError(_SECRET)
+        invalid_cert = probe()
+        self.assertEqual(invalid_cert.stage, "tls_certificate")
+        self.assertIn("could not be verified", invalid_cert.error or "")
+        self.assertNotIn(_SECRET, invalid_cert.error or "")
+        self.assertEqual(self.secure.sent, [])
+
+    def test_direct_submission_rejects_an_mx_on_the_sending_host(self) -> None:
+        self.add(_MX + ".", "A", _SOURCE)
+        with self.assertRaisesRegex(DeliveryBlocked, "must not be this sending VPS"):
+            self.send()
+        self.sock_factory.assert_not_called()
 
     def test_constructor_rejects_nonpublic_sources_and_invalid_allowlists(self) -> None:
         cases: list[dict[str, Any]] = [
@@ -514,6 +569,8 @@ class DirectSMTPTest(unittest.TestCase):
                     self.send()
                 self.assertNotIn(_SECRET, str(error.exception))
                 self.assertNotIsInstance(error.exception, OSError)
+                expected_code = int(reply[:3]) if isinstance(reply, bytes) and reply else None
+                self.assertEqual(error.exception.smtp_code, expected_code)
                 self.assertEqual(
                     any(
                         line.startswith(b"DKIM-Signature:") for line in self.secure.sent
@@ -567,7 +624,7 @@ class DirectSMTPTest(unittest.TestCase):
         self.setup_sockets(plain=_POSTFIX)
         self.plain.close.side_effect = OSError(_SECRET)
         del self.answers["dest.example.", "MX"], self.answers[_MX + ".", "A"]
-        self.send()
+        self.assertEqual(self.send(), _QUEUE_ID)
 
         self.sock_factory.assert_called_once_with(socket.AF_INET, socket.SOCK_STREAM)
         self.plain.connect.assert_called_once_with(("127.0.0.1", 25))
@@ -605,6 +662,18 @@ class DirectSMTPTest(unittest.TestCase):
                 (_DKIM, "TXT"),
             ],
         )
+
+    def test_postfix_final_ok_without_a_long_id_is_still_accepted(self) -> None:
+        self.transport = replace(self.transport, delivery_transport="postfix")
+        for reply in (
+            b"250 accepted\r\n",
+            b"250 2.0.0 Ok: queued as C3CD21F3E90\r\n",
+            b"250 2.0.0 Ok: queued as 3Pt2mN2VXxznjll extra\r\n",
+        ):
+            with self.subTest(reply=reply):
+                self.setup_sockets(plain=_POSTFIX[:-1] + (reply,))
+                self.assertIsNone(self.send())
+                self.sock_factory.assert_called_once()
 
     def test_postfix_requires_pilot_envelope_headers_and_sender_dns(self) -> None:
         with self.assertRaises(DeliveryBlocked):

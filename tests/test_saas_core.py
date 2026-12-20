@@ -11,7 +11,6 @@ from time import time
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock, patch
-from uuid import UUID
 
 import dns.resolver
 from fastapi.testclient import TestClient
@@ -20,7 +19,7 @@ from httpx import Response
 from saas.app import create_app
 from saas.config import Settings
 from saas.db import Database
-from saas.security import SESSION_COOKIE
+from saas.security import SESSION_COOKIE, create_local_owner
 
 CSRF = {"X-SaaS-Request": "1"}
 PASSWORD = "a long test password"
@@ -51,7 +50,6 @@ class SettingsTests(unittest.TestCase):
                 "SAAS_DIRECT_DKIM_SELECTOR": "Pilot",
                 "SAAS_DIRECT_DKIM_KEY_FILE": str(key_file),
                 "SAAS_DIRECT_RECIPIENTS": "Recipient@DOM.test, second@dom.test",
-                "STRIPE_SECRET_KEY": "test-not-a-real-key",
             },
             clear=True,
         ):
@@ -78,7 +76,7 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(pilot.key_path, key_file)
         self.assertEqual(pilot.recipients, ("Recipient@dom.test", "second@dom.test"))
         self.assertIsNone(replace(settings, live_sending=False).direct_pilot)
-        self.assertNotIn(settings.stripe_secret_key, repr(settings))
+        self.assertFalse(any(name.startswith("stripe_") for name in dir(settings)))
         self.assertIsNone(Settings().direct_pilot)
         self.assertEqual(
             Settings(public_origin="http://[::1]:80/").public_origin, "http://[::1]"
@@ -105,6 +103,21 @@ class SettingsTests(unittest.TestCase):
         ):
             Settings.from_env()
 
+    def test_loopback_proxy_requires_explicit_opt_in_and_https(self) -> None:
+        with patch.dict(
+            os.environ, {"SAAS_PUBLIC_ORIGIN": "https://postline.test"}, clear=True
+        ):
+            self.assertFalse(Settings.from_env().trust_loopback_proxy)
+            with patch.dict(os.environ, {"SAAS_TRUST_LOOPBACK_PROXY": "true"}):
+                self.assertTrue(Settings.from_env().trust_loopback_proxy)
+            with (
+                patch.dict(os.environ, {"SAAS_TRUST_LOOPBACK_PROXY": "maybe"}),
+                self.assertRaisesRegex(ValueError, "SAAS_TRUST_LOOPBACK_PROXY"),
+            ):
+                Settings.from_env()
+        with self.assertRaisesRegex(ValueError, "requires an HTTPS public origin"):
+            Settings(trust_loopback_proxy=True)
+
     def test_unknown_delivery_transports_fail_closed(self) -> None:
         for mode in ("", "relay", "postfix.example", "POSTFIX"):
             with (
@@ -129,14 +142,15 @@ class CoreTests(unittest.TestCase):
         self.addCleanup(client.close)
         return client
 
-    def register(self, client: TestClient, email: str = "owner@tenant.test") -> str:
-        response = client.post(
-            "/v1/auth/register",
-            headers=CSRF,
-            json={"name": " Test workspace ", "email": email, "password": PASSWORD},
+    def provision_owner(self) -> str:
+        email = "owner@tenant.test"
+        owner_id = create_local_owner(self.db, "Test workspace", email, PASSWORD)
+        response = self.owner.post(
+            "/v1/auth/login", headers=CSRF, json={"email": email, "password": PASSWORD}
         )
-        self.assertEqual(response.status_code, 201, response.text)
-        return str(UUID(response.json()["id"]))
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["id"], owner_id)
+        return owner_id
 
     def key(self, client: TestClient) -> dict[str, str]:
         response = client.post("/v1/keys", headers=CSRF, json={"name": "Development"})
@@ -184,25 +198,7 @@ class CoreTests(unittest.TestCase):
         self.assertTrue(response.json()["verified"])
         return dict(response.json())
 
-    def subscription(
-        self, tenant_id: str, state: str = "active", expires: int | str | None = None
-    ) -> None:
-        with self.db.transaction() as connection:
-            connection.execute(
-                "INSERT INTO billing_subscriptions "
-                "(tenant_id, stripe_customer_id, stripe_subscription_id, status, current_period_end) "
-                "VALUES (?, ?, ?, ?, ?) ON CONFLICT(tenant_id) DO UPDATE SET "
-                "status = excluded.status, current_period_end = excluded.current_period_end",
-                (
-                    tenant_id,
-                    f"cus_{tenant_id}",
-                    f"sub_{tenant_id}",
-                    state,
-                    int(time()) + 3600 if expires is None else expires,
-                ),
-            )
-
-    def test_factory_wal_foreign_keys_and_billing_owner_dependency(self) -> None:
+    def test_factory_wal_and_foreign_keys(self) -> None:
         self.assertIs(self.app.state.settings, self.settings)
         with closing(self.db.connect()) as connection:
             self.assertIsInstance(
@@ -219,31 +215,66 @@ class CoreTests(unittest.TestCase):
             connection.execute(
                 "INSERT INTO suppressions VALUES ('not-a-tenant', 'example@tenant.test')"
             )
-        self.assertEqual(
-            self.owner.post("/v1/billing/checkout", headers=CSRF).status_code, 401
+
+    def test_readiness_is_public_but_health_requires_an_owner(self) -> None:
+        response = self.owner.get("/v1/ready")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"status": "ok"})
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        self.assertEqual(self.owner.get("/v1/health").status_code, 401)
+
+        self.provision_owner()
+        key = self.key(self.owner)["secret"]
+        api_client = self.client()
+        response = api_client.get("/v1/health", headers={"Authorization": f"Bearer {key}"})
+        self.assertEqual(response.status_code, 401)
+        health = self.owner.get("/v1/health")
+        self.assertEqual(health.status_code, 200)
+        self.assertTrue(health.json()["checks"]["database"])
+
+    def test_readiness_fails_when_database_is_missing_or_uninitialized(self) -> None:
+        self.settings.db_path.unlink()
+        response = self.owner.get("/v1/ready")
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json(), {"status": "unavailable"})
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        self.assertFalse(self.settings.db_path.exists())
+
+        self.settings.db_path.touch()
+        response = self.owner.get("/v1/ready")
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json(), {"status": "unavailable"})
+
+    def test_account_omits_hosted_fields_and_defaults_to_disabled_live(self) -> None:
+        self.assertEqual(self.owner.get("/v1/account").status_code, 401)
+        owner_id = self.provision_owner()
+        response = self.owner.get("/v1/account")
+        self.assertEqual(response.status_code, 200)
+        account = response.json()
+        self.assertEqual(account["id"], owner_id)
+        self.assertTrue(
+            {"subscription_status", "email_verified_at", "private_sandbox"}.isdisjoint(account)
         )
+        self.assertIs(account["live"]["enabled"], False)
+        self.change_settings(live_sending=True)
+        self.assertIs(self.owner.get("/v1/account").json()["live"]["enabled"], False)
 
     def test_owner_auth_csrf_sessions_and_logout(self) -> None:
-        registration = {
-            "name": "Tenant",
-            "email": "Owner@Tenant.test",
-            "password": PASSWORD,
-        }
+        owner_id = create_local_owner(self.db, "Tenant", "Owner@Tenant.test", PASSWORD)
+        login = {"email": "OWNER@TENANT.TEST", "password": PASSWORD}
+        self.assertEqual(self.owner.get("/v1/account").status_code, 401)
         self.assertEqual(
-            self.owner.post("/v1/auth/register", json=registration).status_code, 403
+            self.owner.post("/v1/auth/login", json=login).status_code, 403
         )
         bad_origin = {**CSRF, "Origin": "https://untrusted.test"}
         self.assertEqual(
-            self.owner.post(
-                "/v1/auth/register", headers=bad_origin, json=registration
-            ).status_code,
+            self.owner.post("/v1/auth/login", headers=bad_origin, json=login).status_code,
             403,
         )
         trusted = {**CSRF, "Origin": self.settings.public_origin}
-        response = self.owner.post(
-            "/v1/auth/register", headers=trusted, json=registration
-        )
-        self.assertEqual(response.status_code, 201)
+        response = self.owner.post("/v1/auth/login", headers=trusted, json=login)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["id"], owner_id)
         self.assertEqual(response.json()["email"], "owner@tenant.test")
         cookie = response.headers["set-cookie"].lower()
         self.assertIn("httponly", cookie)
@@ -257,19 +288,6 @@ class CoreTests(unittest.TestCase):
             self.owner.post("/v1/auth/logout", headers=bad_origin).status_code, 403
         )
         self.assertEqual(self.owner.post("/v1/auth/logout").status_code, 403)
-        self.assertEqual(
-            self.owner.post(
-                "/v1/auth/register", headers=trusted, json=registration
-            ).status_code,
-            409,
-        )
-        login = {"email": registration["email"], "password": PASSWORD}
-        self.assertEqual(
-            self.owner.post(
-                "/v1/auth/login", headers=bad_origin, json=login
-            ).status_code,
-            403,
-        )
         failed = self.owner.post(
             "/v1/auth/login", headers=trusted, json={**login, "password": "wrong"}
         )
@@ -307,17 +325,76 @@ class CoreTests(unittest.TestCase):
         origin = "https://mail.tenant.test"
         self.change_settings(public_origin=origin)
         browser = self.client(origin)
+        email = "owner@tenant.test"
+        create_local_owner(self.db, "Tenant", email, PASSWORD)
         response = browser.post(
-            "/v1/auth/register",
+            "/v1/auth/login",
             headers={**CSRF, "Origin": origin},
-            json={"name": "Tenant", "email": "owner@tenant.test", "password": PASSWORD},
+            json={"email": email, "password": PASSWORD},
         )
-        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.status_code, 200)
         self.assertIn("Secure", response.headers["set-cookie"])
         self.assertEqual(browser.get("/v1/account").status_code, 200)
         with self.db.transaction() as connection:
             connection.execute("UPDATE owner_sessions SET expires_at = 0")
         self.assertEqual(browser.get("/v1/account").status_code, 401)
+
+    def test_https_dashboard_through_loopback_proxy(self) -> None:
+        origin = "https://postline.tenant.test"
+        settings = replace(self.settings, public_origin=origin, trust_loopback_proxy=True)
+        app = create_app(settings)
+        browser = self.enterContext(
+            TestClient(app, base_url=origin, client=("127.0.0.1", 5000))
+        )
+        direct = self.enterContext(
+            TestClient(app, base_url=origin, client=("192.0.2.20", 5000))
+        )
+        private = self.enterContext(TestClient(self.app, client=("127.0.0.1", 5000)))
+        email = "owner@tenant.test"
+        create_local_owner(self.db, "Tenant", email, PASSWORD)
+        login = {"email": email, "password": PASSWORD}
+        forwarded = {
+            **CSRF,
+            "Origin": origin,
+            "X-Forwarded-For": "192.0.2.10",
+            "X-Forwarded-Proto": "https",
+        }
+
+        self.assertEqual(browser.get("/").status_code, 200)
+        self.assertEqual(browser.get("/v1/account").status_code, 401)
+        response = browser.post("/v1/auth/login", headers=forwarded, json=login)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Secure", response.headers["set-cookie"])
+        self.assertEqual(browser.get("/v1/account").json()["email"], email)
+        foreign_origin = {**forwarded, "Origin": "https://untrusted.test"}
+        self.assertEqual(
+            browser.post("/v1/auth/logout", headers=foreign_origin).status_code, 403
+        )
+
+        wrong = {**login, "password": "wrong"}
+        forged = {**forwarded, "X-Forwarded-For": "192.0.2.30"}
+        self.assertEqual(
+            direct.post("/v1/auth/login", headers=forged, json=wrong).status_code, 401
+        )
+        self.assertEqual(
+            private.post(
+                "/v1/auth/login",
+                headers={**CSRF, "X-Forwarded-For": "192.0.2.40"},
+                json=wrong,
+            ).status_code,
+            401,
+        )
+        with closing(self.db.connect()) as connection:
+            buckets = connection.execute(
+                "SELECT bucket FROM request_limits WHERE bucket LIKE 'login:source:%'"
+            )
+            self.assertCountEqual(
+                [row["bucket"] for row in buckets],
+                [
+                    "login:source:" + hashlib.sha256(ip).hexdigest()
+                    for ip in (b"192.0.2.10", b"192.0.2.20", b"127.0.0.1")
+                ],
+            )
 
     def test_login_throttle_bounds_attempts_per_email(self) -> None:
         with (
@@ -335,40 +412,31 @@ class CoreTests(unittest.TestCase):
                     self.assertIn("retry-after", result.headers)
             self.assertEqual(verify.call_count, 10)
 
-    def test_signup_throttle_ignores_forwarded_headers(self) -> None:
+    def test_login_throttle_ignores_forwarded_headers(self) -> None:
         with (
             patch("saas.app.time", SimpleNamespace(time=lambda: 1800000000)),
-            patch(
-                "saas.app.new_password", return_value=(bytes(16), bytes(32))
-            ) as derive,
+            patch("saas.app.check_password", return_value=False) as verify,
         ):
-            for attempt in range(9):
+            for attempt in range(31):
                 result = self.owner.post(
-                    "/v1/auth/register",
+                    "/v1/auth/login",
                     headers={**CSRF, "X-Forwarded-For": f"192.0.2.{attempt + 1}"},
-                    json={
-                        "name": "Workspace",
-                        "email": f"owner-{attempt}@tenant.test",
-                        "password": PASSWORD,
-                    },
+                    json={"email": f"unknown-{attempt}@tenant.test", "password": "bad"},
                 )
-                self.assertEqual(result.status_code, 201 if attempt < 8 else 429)
-                if attempt == 8:
+                self.assertEqual(result.status_code, 401 if attempt < 30 else 429)
+                if attempt == 30:
                     self.assertIn("retry-after", result.headers)
-            self.assertEqual(derive.call_count, 8)
+            self.assertEqual(verify.call_count, 30)
 
-    def test_signup_cookie_and_key_authorization_are_tenant_scoped(self) -> None:
-        first = self.register(self.owner)
-        other = self.client()
-        second = self.register(other, "second@tenant.test")
-        self.assertNotEqual(first, second)
-        first_key, other_key = self.key(self.owner), self.key(other)
-        self.assertEqual(
+    def test_owner_sessions_and_api_keys_have_distinct_permissions(self) -> None:
+        self.provision_owner()
+        first_key, second_key = self.key(self.owner), self.key(self.owner)
+        self.assertCountEqual(
             self.owner.get("/v1/keys").json(),
-            [{key: first_key[key] for key in ("id", "name", "prefix")}],
-        )
-        self.assertEqual(
-            other.delete(f"/v1/keys/{first_key['id']}", headers=CSRF).status_code, 404
+            [
+                {field: key[field] for field in ("id", "name", "prefix")}
+                for key in (first_key, second_key)
+            ],
         )
         with closing(self.db.connect()) as connection:
             row = connection.execute(
@@ -377,33 +445,20 @@ class CoreTests(unittest.TestCase):
             self.assertEqual(
                 row[0], hashlib.sha256(first_key["secret"].encode("ascii")).hexdigest()
             )
-        self.assertEqual(
-            self.send(first_key["secret"], "shared-reference").status_code, 202
-        )
-        self.assertEqual(
-            self.send(other_key["secret"], "shared-reference").status_code, 202
-        )
-        first_messages = self.owner.get("/v1/messages").json()
-        self.assertEqual(len(first_messages), 1)
-        message_path = f"/v1/messages/{first_messages[0]['id']}"
-        self.assertEqual(other.get(message_path).status_code, 404)
-        self.assertEqual(
-            other.get(
-                message_path, headers={"Authorization": f"Bearer {other_key['secret']}"}
-            ).status_code,
-            404,
-        )
+        sent = self.send(first_key["secret"], "message")
+        self.assertEqual(sent.status_code, 202, sent.text)
+        messages = self.owner.get("/v1/messages").json()
+        self.assertEqual(len(messages), 1)
+        message_path = f"/v1/messages/{sent.json()['id']}"
+        key_path = f"/v1/keys/{first_key['id']}"
         api = self.client()
         bearer = {"Authorization": f"Bearer {first_key['secret']}"}
-        self.assertEqual(
-            api.get(message_path, headers=bearer).json(), first_messages[0]
-        )
-        self.assertEqual(api.get("/v1/messages", headers=bearer).status_code, 401)
-        self.assertEqual(api.get("/v1/account", headers=bearer).status_code, 401)
-        self.assertEqual(
-            api.post("/v1/billing/checkout", headers={**CSRF, **bearer}).status_code,
-            401,
-        )
+        self.assertEqual(api.get(message_path).status_code, 401)
+        self.assertEqual(api.get(message_path, headers=bearer).json(), messages[0])
+        for endpoint in ("/v1/messages", "/v1/account", "/v1/keys"):
+            with self.subTest(endpoint=endpoint):
+                self.assertEqual(api.get(endpoint, headers=bearer).status_code, 401)
+        self.assertEqual(api.delete(key_path, headers={**CSRF, **bearer}).status_code, 401)
         self.assertEqual(
             self.owner.post(
                 "/v1/messages",
@@ -412,45 +467,30 @@ class CoreTests(unittest.TestCase):
             ).status_code,
             401,
         )
-        self.assertEqual(
-            self.owner.delete(f"/v1/keys/{first_key['id']}", headers=CSRF).status_code,
-            204,
-        )
-        self.assertEqual(
-            self.send(first_key["secret"], "shared-reference").status_code, 401
-        )
+        self.assertEqual(self.owner.delete(key_path, headers=CSRF).status_code, 204)
+        self.assertEqual(self.send(first_key["secret"], "message").status_code, 401)
+        self.assertEqual(api.get(message_path, headers=bearer).status_code, 401)
+        second_bearer = {"Authorization": f"Bearer {second_key['secret']}"}
+        self.assertEqual(api.get(message_path, headers=second_bearer).status_code, 200)
         with self.db.transaction() as connection:
             connection.execute(
-                "UPDATE api_keys SET expires_at = 0 WHERE id = ?", (other_key["id"],)
+                "UPDATE api_keys SET expires_at = 0 WHERE id = ?", (second_key["id"],)
             )
-        self.assertEqual(self.send(other_key["secret"], "another").status_code, 401)
-        self.assertEqual(other.get("/v1/keys").json(), [])
+        self.assertEqual(self.send(second_key["secret"], "another").status_code, 401)
+        self.assertEqual(self.owner.get("/v1/keys").json(), [])
 
-    def test_live_admission_requires_operator_policy_paid_and_tenant_proof(
-        self,
-    ) -> None:
-        tenant = self.register(self.owner)
+    def test_live_admission_requires_operator_policy_and_exact_domain_proof(self) -> None:
+        self.provision_owner()
         api_key = self.key(self.owner)["secret"]
-        other = self.client()
-        self.register(other, "other@tenant.test")
-        self.verify(other)
         self.enable_pilot()
+        self.assertEqual(self.owner.get("/v1/domains").json(), [])
         self.assertEqual(self.send(api_key, "live", mode="live").status_code, 403)
-        self.subscription(tenant, "trialing")
-        self.assertEqual(self.send(api_key, "live", mode="live").status_code, 403)
-        self.subscription(tenant, expires=int(time()) - 1)
-        self.assertEqual(
-            self.owner.get("/v1/account").json()["subscription_status"], "expired"
-        )
-        self.assertEqual(self.send(api_key, "live", mode="live").status_code, 403)
-        self.subscription(tenant, expires="not-an-epoch")
-        self.assertEqual(self.send(api_key, "live", mode="live").status_code, 403)
-        self.subscription(tenant)
+        self.verify(self.owner, "child.approved.test")
+        added = self.owner.post("/v1/domains", headers=CSRF, json={"domain": "approved.test"})
+        self.assertEqual(added.status_code, 201, added.text)
         self.assertEqual(self.send(api_key, "live", mode="live").status_code, 403)
         self.assertFalse(self.owner.get("/v1/account").json()["live"]["enabled"])
-        self.assertEqual(self.owner.get("/v1/domains").json(), [])
         self.verify(self.owner)
-        self.verify(self.owner, "child.approved.test")
         self.assertEqual(
             self.send(
                 api_key, "live", mode="live", sender="Sender@child.approved.test"
@@ -473,6 +513,12 @@ class CoreTests(unittest.TestCase):
                 self.assertEqual(
                     self.send(api_key, "live", mode="live", **envelope).status_code, 403
                 )
+        with closing(self.db.connect()) as connection:
+            self.assertIsNone(
+                connection.execute(
+                    "SELECT name FROM sqlite_master WHERE name = 'billing_subscriptions'"
+                ).fetchone()
+            )
         accepted = self.send(
             api_key, "live", mode="live", sender="Sender@APPROVED.TEST"
         )
@@ -481,21 +527,14 @@ class CoreTests(unittest.TestCase):
         account = self.owner.get("/v1/account").json()
         self.assertEqual(account["sandbox"]["used"], 0)
         self.assertEqual(account["live"], {"used": 1, "limit": 10000, "enabled": True})
-        with self.db.transaction() as connection:
-            connection.execute("DROP TABLE billing_subscriptions")
-        self.assertEqual(self.send(api_key, "new-live", mode="live").status_code, 403)
-        self.assertEqual(
-            self.owner.get("/v1/account").json()["subscription_status"], "inactive"
-        )
         self.assertEqual(self.send(api_key, "sandbox").json()["status"], "sandboxed")
 
     def test_postfix_live_admission_keeps_pilot_gates(self) -> None:
-        tenant = self.register(self.owner)
+        tenant = self.provision_owner()
         secret = self.key(self.owner)["secret"]
         self.enable_pilot(delivery_transport="postfix", live_monthly_limit=1)
-        self.verify(self.owner)
         self.assertEqual(self.send(secret, "pilot", mode="live").status_code, 403)
-        self.subscription(tenant)
+        self.verify(self.owner)
         self.assertTrue(self.owner.get("/v1/account").json()["live"]["enabled"])
         self.assertEqual(
             self.send(
@@ -523,7 +562,7 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(self.send(secret, "cap", mode="live").status_code, 429)
 
     def test_dns_challenge_is_bounded_and_requires_an_exact_txt_record(self) -> None:
-        self.register(self.owner)
+        self.provision_owner()
         added = self.owner.post(
             "/v1/domains", headers=CSRF, json={"domain": "Approved.test."}
         ).json()
@@ -531,12 +570,16 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(added["domain"], "approved.test")
         self.assertFalse(added["verified"])
         endpoint = "/v1/domains/approved.test/verify"
-        other = self.client()
-        self.register(other, "second@tenant.test")
+        api = self.client()
+        headers = {**CSRF, "Authorization": f"Bearer {self.key(self.owner)['secret']}"}
         with patch(
             "saas.app.dns.resolver.resolve", side_effect=dns.resolver.NXDOMAIN
         ) as resolve:
-            self.assertEqual(other.post(endpoint, headers=CSRF).status_code, 404)
+            self.assertEqual(api.post(endpoint, headers=headers).status_code, 401)
+            self.assertEqual(
+                self.owner.post("/v1/domains/unknown.test/verify", headers=CSRF).status_code,
+                404,
+            )
             resolve.assert_not_called()
             self.assertEqual(self.owner.post(endpoint, headers=CSRF).status_code, 409)
             resolve.assert_called_once_with(
@@ -553,14 +596,12 @@ class CoreTests(unittest.TestCase):
         verified = self.verify(self.owner)
         self.assertEqual(verified["record_value"], record_value)
 
-    def test_suppression_is_case_insensitive_and_tenant_local(self) -> None:
-        first = self.register(self.owner)
-        a = self.key(self.owner)["secret"]
-        other = self.client()
-        self.register(other, "second@tenant.test")
-        b = self.key(other)["secret"]
+    def test_suppression_is_case_insensitive_and_requires_owner_to_remove(self) -> None:
+        self.provision_owner()
+        secret = self.key(self.owner)["secret"]
+        api = self.client()
+        headers = {**CSRF, "Authorization": f"Bearer {secret}"}
         self.enable_pilot()
-        self.subscription(first)
         self.verify(self.owner)
         added = self.owner.post(
             "/v1/suppressions",
@@ -572,29 +613,96 @@ class CoreTests(unittest.TestCase):
             self.owner.get("/v1/suppressions").json(),
             [{"email": "recipient@destination.test"}],
         )
-        self.assertEqual(other.get("/v1/suppressions").json(), [])
+        self.assertEqual(api.get("/v1/suppressions", headers=headers).status_code, 401)
+        endpoint = "/v1/suppressions/Recipient@destination.test"
+        self.assertEqual(api.delete(endpoint, headers=headers).status_code, 401)
+        self.assertEqual(self.send(secret, "suppressed").status_code, 409)
+        self.assertEqual(self.send(secret, "suppressed-live", mode="live").status_code, 409)
         self.assertEqual(
-            other.delete(
-                "/v1/suppressions/recipient@destination.test", headers=CSRF
-            ).status_code,
-            404,
+            self.send(secret, "other", recipient="other@destination.test").status_code,
+            202,
         )
-        self.assertEqual(self.send(a, "suppressed").status_code, 409)
-        self.assertEqual(self.send(a, "suppressed-live", mode="live").status_code, 409)
-        self.assertEqual(self.send(b, "suppressed").status_code, 202)
+        self.assertEqual(self.owner.delete(endpoint, headers=CSRF).status_code, 204)
+        self.assertEqual(self.send(secret, "suppressed").status_code, 202)
+        self.assertEqual(self.owner.get("/v1/account").json()["sandbox"]["used"], 2)
+
+    def test_recorded_opt_out_blocks_sandbox_and_live_without_consuming_quota(self) -> None:
+        self.provision_owner()
+        secret = self.key(self.owner)["secret"]
+        self.enable_pilot()
+        self.verify(self.owner)
+        email = ENVELOPE["recipient"].lower()
+        response = self.owner.post(
+            "/v1/contacts", headers=CSRF, json={"email": email, "status": "unsubscribed"}
+        )
+        self.assertEqual(response.status_code, 201, response.text)
+        for mode in ("sandbox", "live"):
+            blocked = self.send(secret, f"blocked-{mode}", mode=mode)
+            self.assertEqual(blocked.status_code, 409, blocked.text)
+            self.assertEqual(blocked.json()["detail"], "Recipient is suppressed")
+        self.assertEqual(self.owner.get("/v1/messages").json(), [])
+        account = self.owner.get("/v1/account").json()
+        self.assertEqual((account["sandbox"]["used"], account["live"]["used"]), (0, 0))
+        self.assertEqual(self.owner.get("/v1/suppressions").json(), [{"email": email}])
+        self.assertEqual(self.owner.delete(f"/v1/suppressions/{email}", headers=CSRF).status_code, 409)
+
+    def test_authenticated_negative_events_suppress_the_messages_recipient(self) -> None:
+        self.provision_owner()
+        secret = self.key(self.owner)["secret"]
+        api = self.client()
+        auth = {"Authorization": f"Bearer {secret}"}
+        for event_type in ("bounced", "complained", "suppressed"):
+            with self.subTest(event_type=event_type):
+                email = f"{event_type}@destination.test"
+                first = self.send(secret, event_type, recipient=email)
+                self.assertEqual(first.status_code, 202, first.text)
+                payload = {"message_id": first.json()["id"], "type": event_type}
+                self.assertEqual(api.post("/v1/events", json=payload).status_code, 401)
+                unknown = api.post(
+                    "/v1/events",
+                    headers=auth,
+                    json={**payload, "message_id": "00000000-0000-0000-0000-000000000000"},
+                )
+                self.assertEqual(unknown.status_code, 404)
+                event = api.post("/v1/events", headers=auth, json=payload)
+                self.assertEqual(event.status_code, 202, event.text)
+                replay = self.send(secret, event_type, recipient=email)
+                self.assertEqual(replay.json()["id"], first.json()["id"])
+                blocked = self.send(secret, f"retry-{event_type}", recipient=email.upper())
+                self.assertEqual(blocked.status_code, 409, blocked.text)
+        self.assertEqual(len(self.owner.get("/v1/messages").json()), 3)
         self.assertEqual(
-            self.owner.delete(
-                "/v1/suppressions/Recipient@destination.test", headers=CSRF
-            ).status_code,
-            204,
+            self.send(secret, "unaffected", recipient="other@destination.test").status_code,
+            202,
         )
-        self.assertEqual(self.send(a, "suppressed").status_code, 202)
-        self.assertEqual(self.owner.get("/v1/account").json()["sandbox"]["used"], 1)
+
+    def test_complaints_require_workspace_authentication_and_block_only_recipient(self) -> None:
+        self.provision_owner()
+        secret = self.key(self.owner)["secret"]
+        no_session = self.client()
+        report = {"recipient": ENVELOPE["recipient"].upper(), "signal_type": "feedback_loop"}
+        self.assertEqual(no_session.post("/v1/complaints", json=report).status_code, 401)
+        self.assertEqual(self.owner.post("/v1/complaints", json=report).status_code, 403)
+        self.assertEqual(self.owner.get("/v1/suppressions").json(), [])
+        auth = {"Authorization": f"Bearer {secret}"}
+        for invalid in ({"recipient": "not-an-email"}, {**report, "tenant_id": "other"}):
+            self.assertEqual(no_session.post("/v1/complaints", json=invalid, headers=auth).status_code, 422)
+        complaint = no_session.post("/v1/complaints", json=report, headers=auth)
+        self.assertEqual(complaint.status_code, 200, complaint.text)
+        self.assertEqual(complaint.json()["complained_emails"], [ENVELOPE["recipient"].lower()])
+        duplicate = self.owner.post("/v1/complaints", json=report, headers=CSRF)
+        self.assertEqual(duplicate.status_code, 200, duplicate.text)
+        self.assertEqual(duplicate.json()["complained_emails"], [])
+        self.assertEqual(self.send(secret, "complaint").status_code, 409)
+        self.assertEqual(
+            self.send(secret, "unaffected", recipient="other@destination.test").status_code,
+            202,
+        )
 
     def test_message_quota_and_idempotency_hold_under_concurrent_admission(
         self,
     ) -> None:
-        tenant = self.register(self.owner)
+        self.provision_owner()
         secret = self.key(self.owner)["secret"]
         self.enable_pilot(sandbox_monthly_limit=2, live_monthly_limit=1)
         with ThreadPoolExecutor(max_workers=3) as pool:
@@ -609,7 +717,6 @@ class CoreTests(unittest.TestCase):
         )
         self.assertEqual(self.send(secret, "same", text="different").status_code, 409)
         self.assertEqual(self.send(secret, "same").json(), duplicates[0].json())
-        self.subscription(tenant)
         self.verify(self.owner)
         self.assertEqual(self.send(secret, "live", mode="live").status_code, 202)
         self.assertEqual(self.send(secret, "live-2", mode="live").status_code, 429)
@@ -627,15 +734,12 @@ class CoreTests(unittest.TestCase):
                 [("live", 1), ("sandbox", 2)],
             )
 
-    def test_live_daily_cap_is_atomic_global_and_rolling(self) -> None:
+    def test_live_daily_cap_is_atomic_across_keys_and_rolling(self) -> None:
         self.enable_pilot()
-        other = self.client()
-        tenants = (self.register(self.owner), self.register(other, "other@tenant.test"))
-        secrets = (self.key(self.owner)["secret"], self.key(other)["secret"])
+        self.provision_owner()
+        secrets = (self.key(self.owner)["secret"], self.key(self.owner)["secret"])
+        self.verify(self.owner)
         now = int(time())
-        for client, tenant in zip((self.owner, other), tenants, strict=True):
-            self.subscription(tenant, expires=now + 2 * 86400)
-            self.verify(client)
         clock = Mock(return_value=now)
         with patch("saas.app.time", SimpleNamespace(time=clock)):
             self.assertEqual(self.send(secrets[0], "sandbox").status_code, 202)
@@ -678,24 +782,20 @@ class CoreTests(unittest.TestCase):
                 self.send(secrets[0], "at-cap-again", mode="live").status_code, 429
             )
 
-    def test_short_term_limit_per_tenant(self) -> None:
-        self.register(self.owner)
-        secret = self.key(self.owner)["secret"]
-        other = self.client()
-        self.register(other, "second@tenant.test")
-        other_secret = self.key(other)["secret"]
+    def test_short_term_limit_is_shared_by_workspace_keys(self) -> None:
+        self.provision_owner()
+        first_key, second_key = self.key(self.owner), self.key(self.owner)
         self.change_settings(send_rate_limit=1)
-        self.assertEqual(self.send(secret, "first").status_code, 202)
-        limited = self.send(secret, "second")
+        self.assertEqual(self.send(first_key["secret"], "first").status_code, 202)
+        limited = self.send(second_key["secret"], "second")
         self.assertEqual(limited.status_code, 429)
         self.assertGreater(int(limited.headers["retry-after"]), 0)
-        self.assertEqual(self.send(other_secret, "second").status_code, 202)
         with self.db.transaction() as connection:
             connection.execute("UPDATE messages SET created_at = created_at - 60")
-        self.assertEqual(self.send(secret, "second").status_code, 202)
+        self.assertEqual(self.send(second_key["secret"], "second").status_code, 202)
 
     def test_reject_header_injection_bad_payloads_and_missing_idempotency(self) -> None:
-        self.register(self.owner)
+        self.provision_owner()
         secret = self.key(self.owner)["secret"]
         bearer = {"Authorization": f"Bearer {secret}"}
         self.assertEqual(

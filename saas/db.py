@@ -7,12 +7,7 @@ _SCHEMA = """
 CREATE TABLE IF NOT EXISTS tenants (
     id TEXT PRIMARY KEY NOT NULL,
     name TEXT NOT NULL,
-    email TEXT NOT NULL COLLATE NOCASE UNIQUE,
-    email_verification_code TEXT,
-    email_verification_sent_at INTEGER,
-    email_verified_at INTEGER,
-    reset_token TEXT,
-    reset_token_expires INTEGER
+    email TEXT NOT NULL COLLATE NOCASE UNIQUE
 );
 CREATE TABLE IF NOT EXISTS owner_credentials (
     tenant_id TEXT PRIMARY KEY NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
@@ -48,6 +43,19 @@ CREATE TABLE IF NOT EXISTS suppressions (
     email TEXT NOT NULL COLLATE NOCASE,
     PRIMARY KEY (tenant_id, email)
 );
+CREATE TABLE IF NOT EXISTS recipient_blocks (
+    tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    email TEXT NOT NULL COLLATE NOCASE,
+    status TEXT NOT NULL CHECK (status IN ('unsubscribed', 'bounced', 'complained')),
+    PRIMARY KEY (tenant_id, email)
+);
+CREATE VIEW IF NOT EXISTS effective_suppressions AS
+    SELECT tenant_id, email FROM suppressions
+    UNION ALL
+    SELECT b.tenant_id, b.email FROM recipient_blocks b
+    WHERE NOT EXISTS (
+        SELECT 1 FROM suppressions s WHERE s.tenant_id = b.tenant_id AND s.email = b.email
+    );
 CREATE TABLE IF NOT EXISTS messages (
     id TEXT PRIMARY KEY NOT NULL,
     tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
@@ -66,6 +74,14 @@ CREATE INDEX IF NOT EXISTS messages_tenant_created ON messages(tenant_id, create
 CREATE INDEX IF NOT EXISTS messages_queued ON messages(created_at, id) WHERE status = 'queued';
 CREATE INDEX IF NOT EXISTS messages_processing ON messages(updated_at) WHERE status = 'processing';
 CREATE INDEX IF NOT EXISTS messages_live_created ON messages(created_at) WHERE status != 'sandboxed';
+CREATE TABLE IF NOT EXISTS postfix_deliveries (
+    message_id TEXT PRIMARY KEY NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    queue_id TEXT,
+    status TEXT NOT NULL CHECK (status IN ('queued_local', 'deferred', 'accepted_by_mx', 'bounced')),
+    claimed_at INTEGER NOT NULL,
+    last_event_us INTEGER
+);
+CREATE INDEX IF NOT EXISTS postfix_deliveries_queue_id ON postfix_deliveries(queue_id);
 CREATE TABLE IF NOT EXISTS message_idempotency (
     tenant_id TEXT NOT NULL,
     idempotency_key TEXT NOT NULL,
@@ -253,39 +269,31 @@ CREATE TABLE IF NOT EXISTS campaign_messages (
     UNIQUE (campaign_id, recipient)
 );
 CREATE INDEX IF NOT EXISTS campaign_messages_campaign ON campaign_messages(campaign_id, created_at DESC, id DESC);
+CREATE TRIGGER IF NOT EXISTS block_on_contact_insert
+AFTER INSERT ON contacts WHEN NEW.status <> 'subscribed'
+BEGIN
+    INSERT INTO recipient_blocks (tenant_id, email, status)
+    VALUES (NEW.tenant_id, NEW.email, NEW.status)
+    ON CONFLICT (tenant_id, email) DO NOTHING;
+END;
+CREATE TRIGGER IF NOT EXISTS block_on_contact_update
+AFTER UPDATE OF status, email, tenant_id ON contacts WHEN NEW.status <> 'subscribed'
+BEGIN
+    INSERT INTO recipient_blocks (tenant_id, email, status)
+    VALUES (NEW.tenant_id, NEW.email, NEW.status)
+    ON CONFLICT (tenant_id, email) DO NOTHING;
+END;
+CREATE TRIGGER IF NOT EXISTS block_on_negative_event
+AFTER INSERT ON events WHEN NEW.type IN ('bounced', 'complained', 'suppressed')
+BEGIN
+    INSERT INTO recipient_blocks (tenant_id, email, status)
+    SELECT tenant_id, recipient, CASE NEW.type WHEN 'suppressed' THEN 'unsubscribed' ELSE NEW.type END
+    FROM messages WHERE tenant_id = NEW.tenant_id AND id = NEW.message_id
+    ON CONFLICT (tenant_id, email) DO NOTHING;
+END;
 """
 
-# Additive column migrations for databases created before a column existed.
-# CREATE TABLE IF NOT EXISTS does not alter existing tables, so apply these
-# defensively on every initialize(). Names are hardcoded (no injection risk).
-_MIGRATIONS: tuple[tuple[str, str, str], ...] = (
-    ("tenants", "email_verification_code", "TEXT"),
-    ("tenants", "email_verification_sent_at", "INTEGER"),
-    ("tenants", "email_verified_at", "INTEGER"),
-    ("tenants", "reset_token", "TEXT"),
-    ("tenants", "reset_token_expires", "INTEGER"),
-)
-
-
-def subscription_state(connection: sqlite3.Connection, tenant_id: str, now: int) -> str:
-    try:
-        row = connection.execute(
-            "SELECT status, current_period_end FROM billing_subscriptions WHERE tenant_id = ?",
-            (tenant_id,),
-        ).fetchone()
-    except sqlite3.OperationalError as error:
-        if str(error) != "no such table: billing_subscriptions":
-            raise
-        return "inactive"
-    if row is None:
-        return "inactive"
-    if row["status"] == "active" and (
-        not isinstance(row["current_period_end"], int)
-        or row["current_period_end"] <= now
-    ):
-        return "expired"
-    return str(row["status"])
-
+_RECIPIENT_BLOCKS_SCHEMA_VERSION = 1
 
 def has_verified_domain(
     connection: sqlite3.Connection, tenant_id: str, domain: str
@@ -304,11 +312,21 @@ def is_suppressed(
 ) -> bool:
     return (
         connection.execute(
-            "SELECT 1 FROM suppressions WHERE tenant_id = ? AND email = ?",
+            "SELECT 1 FROM effective_suppressions WHERE tenant_id = ? AND email = ? LIMIT 1",
             (tenant_id, recipient),
         ).fetchone()
         is not None
     )
+
+
+def recipient_block_status(
+    connection: sqlite3.Connection, tenant_id: str, recipient: str
+) -> str | None:
+    row = connection.execute(
+        "SELECT status FROM recipient_blocks WHERE tenant_id = ? AND email = ?",
+        (tenant_id, recipient),
+    ).fetchone()
+    return None if row is None else str(row["status"])
 
 
 def record_audit(
@@ -354,22 +372,54 @@ class Database:
         connection.execute("PRAGMA foreign_keys = ON")
         return connection
 
+    def is_ready(self) -> bool:
+        uri = f"{self.path.absolute().as_uri()}?mode=ro"
+        try:
+            with closing(sqlite3.connect(uri, uri=True, timeout=0.5)) as connection:
+                connection.execute("SELECT 1 FROM tenants LIMIT 1").fetchone()
+        except sqlite3.Error:
+            return False
+        return True
+
     def initialize(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self.connect()) as connection:
             if connection.execute("PRAGMA journal_mode = WAL").fetchone()[0] != "wal":
                 raise RuntimeError("Could not enable SQLite WAL")
-            connection.executescript(f"BEGIN IMMEDIATE;\n{_SCHEMA}\nCOMMIT;")
-            # Bring pre-existing databases up to date with additive columns.
-            for table, column, definition in _MIGRATIONS:
-                existing = {
-                    row[1] for row in connection.execute(f"PRAGMA table_info({table})")
-                }
-                if column not in existing:
-                    connection.execute(
-                        f"ALTER TABLE {table} ADD COLUMN {column} {definition}"
-                    )
+            connection.executescript(f"BEGIN IMMEDIATE;\n{_SCHEMA}")
+            if connection.execute("SELECT 1 FROM tenants LIMIT 1 OFFSET 1").fetchone():
+                raise ValueError("Multiple owners exist; use a database containing only the intended owner")
+            connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS tenants_single_owner ON tenants ((1))")
+            if connection.execute("PRAGMA user_version").fetchone()[0] < _RECIPIENT_BLOCKS_SCHEMA_VERSION:
+                connection.execute(
+                    """INSERT INTO recipient_blocks (tenant_id, email, status)
+                       SELECT tenant_id, email, status FROM contacts WHERE status <> 'subscribed'
+                       ON CONFLICT (tenant_id, email) DO NOTHING"""
+                )
+                connection.execute(
+                    """INSERT INTO recipient_blocks (tenant_id, email, status)
+                       SELECT m.tenant_id, m.recipient,
+                              CASE e.type WHEN 'suppressed' THEN 'unsubscribed' ELSE e.type END
+                       FROM events e JOIN messages m ON m.tenant_id = e.tenant_id AND m.id = e.message_id
+                       WHERE e.type IN ('bounced', 'complained', 'suppressed')
+                       ORDER BY e.created_at, e.id
+                       ON CONFLICT (tenant_id, email) DO NOTHING"""
+                )
+                connection.execute(f"PRAGMA user_version = {_RECIPIENT_BLOCKS_SCHEMA_VERSION}")
             connection.commit()
+
+    def block_suppressed_claim(
+        self, tenant_id: str, message_id: str, recipient: str, claimed_at: int, now: int
+    ) -> bool:
+        with self.transaction() as connection:
+            if not is_suppressed(connection, tenant_id, recipient):
+                return False
+            connection.execute(
+                """UPDATE messages SET status = 'blocked', updated_at = ?
+                   WHERE tenant_id = ? AND id = ? AND status = 'processing' AND updated_at = ?""",
+                (now, tenant_id, message_id, claimed_at),
+            )
+            return True
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:

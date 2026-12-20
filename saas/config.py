@@ -109,9 +109,6 @@ def _env_bool(name: str, default: bool = False) -> bool:
 class Settings:
     public_origin: str = "http://127.0.0.1:8000"
     db_path: str | Path = Path("data/saas.sqlite3")
-    stripe_secret_key: str = field(default="", repr=False)
-    stripe_webhook_secret: str = field(default="", repr=False)
-    stripe_price_id: str = ""
     live_sending: bool = False
     live_domains: tuple[str, ...] = ()
     direct_ehlo: str = ""
@@ -129,6 +126,7 @@ class Settings:
     ai_api_key: str = field(default="", repr=False)
     ai_model: str = "gpt-4o-mini"
     ai_daily_limit: int = 50
+    trust_loopback_proxy: bool = False
 
     def __post_init__(self) -> None:
         if self.delivery_transport not in ("direct", "postfix"):
@@ -145,6 +143,8 @@ class Settings:
             ):
                 raise ValueError("SAAS_AI_BASE_URL must be an HTTPS URL without credentials")
         object.__setattr__(self, "public_origin", _canonical_origin(self.public_origin))
+        if self.trust_loopback_proxy and not self.public_origin.startswith("https://"):
+            raise ValueError("SAAS_TRUST_LOOPBACK_PROXY requires an HTTPS public origin")
         if (
             min(
                 self.sandbox_monthly_limit,
@@ -203,10 +203,8 @@ class Settings:
         recipients = env.get("SAAS_DIRECT_RECIPIENTS", "")
         return cls(
             public_origin=env.get("SAAS_PUBLIC_ORIGIN", "http://127.0.0.1:8000"),
+            trust_loopback_proxy=_env_bool("SAAS_TRUST_LOOPBACK_PROXY"),
             db_path=Path(env.get("SAAS_DB_PATH", "data/saas.sqlite3")),
-            stripe_secret_key=env.get("STRIPE_SECRET_KEY", ""),
-            stripe_webhook_secret=env.get("STRIPE_WEBHOOK_SECRET", ""),
-            stripe_price_id=env.get("STRIPE_PRICE_ID", ""),
             live_sending=_env_bool("SAAS_LIVE_SENDING"),
             live_domains=tuple(
                 part.strip()

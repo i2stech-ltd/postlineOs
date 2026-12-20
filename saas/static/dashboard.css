@@ -217,17 +217,29 @@ button:disabled { cursor: not-allowed; opacity: .62; }
 
 /* Metrics grid */
 .metrics { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.36fr); gap: 1px; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; background: var(--line); box-shadow: var(--shadow); }
+.quota-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.operational-metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .metric { min-width: 0; padding: clamp(.9rem, 1.8vw, 1.5rem); background: var(--white); }
 .metric + .metric { border-inline-start: 0; }
-.metric h2 { color: var(--muted); font: 650 .78rem/1.35 var(--mono); text-transform: uppercase; letter-spacing: .065em; }
+.metric h2, .analytics-metrics h4 { color: var(--muted); font: 650 .78rem/1.35 var(--mono); text-transform: uppercase; letter-spacing: .065em; }
 .metric p { font-size: .83rem; }
 .metric .metric-reading { font: 650 clamp(1.45rem, 2.8vw, 2.35rem)/1.1 var(--mono); letter-spacing: -.07em; margin: .55rem 0; color: var(--ink); overflow-wrap: anywhere; }
 .metric-limit { color: var(--muted); font-size: .64em; letter-spacing: -.04em; }
 
+.analytics { margin-block: 1.25rem; }
+.analytics-header { display: flex; align-items: baseline; flex-wrap: wrap; gap: .3rem 1rem; margin-bottom: .65rem; }
+.analytics-header p, .analytics-note { font-size: .83rem; }
+.analytics-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.analytics-metrics h4 { margin: 0; }
+.analytics-metrics dl { display: grid; gap: .3rem; margin-top: .55rem; }
+.analytics-metrics dl > div { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: .15rem .5rem; }
+.analytics-metrics dt { color: var(--muted); font-size: .86rem; }
+.analytics-metrics dd { font: 650 1.05rem/1.4 var(--mono); overflow-wrap: anywhere; }
+.analytics-note { margin-top: .65rem; max-width: 76ch; }
+
 /* Badges */
-.badge { display: inline-block; vertical-align: middle; max-width: 100%; padding: .18rem .42rem; border: 1px solid #ccc6b8; border-radius: .2rem; color: var(--ink); background: #efebe0; font: 650 .72rem/1.4 var(--mono); overflow-wrap: anywhere; }
-.badge[data-tone='success'] { background: var(--teal-paper); color: var(--teal); border-color: #a7c6b6; }
-.badge.is-ready { background: var(--teal-bg); color: var(--teal); border-color: color-mix(in srgb, var(--teal) 30%, var(--line)); }
+.badge { display: inline-block; vertical-align: middle; max-width: 100%; padding: .18rem .42rem; border: 1px solid var(--line); border-radius: .2rem; color: var(--ink); background: var(--surface-soft); font: 650 .72rem/1.4 var(--mono); overflow-wrap: anywhere; }
+.badge[data-tone='success'], .badge.is-ready { background: var(--teal-paper); color: var(--teal); border-color: color-mix(in srgb, var(--teal) 30%, var(--line)); }
 
 /* ============ FORMS ============ */
 .form-panel { border: 1px solid var(--line); border-radius: 12px; padding: 1rem 1rem 1.1rem; background: color-mix(in srgb, var(--paper) 45%, var(--white)); }
@@ -239,7 +251,6 @@ button:disabled { cursor: not-allowed; opacity: .62; }
 .fields :is(input, textarea)::placeholder { color: var(--muted); }
 .fields textarea { resize: vertical; }
 
-/ .field-with-hint { display: grid; gap: .3rem; min-width: 0; }
 .field-hint { color: #3f4e52; font-size: .875rem; }
 
 /* Domain panels layout */
@@ -252,6 +263,7 @@ button:disabled { cursor: not-allowed; opacity: .62; }
 .address-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .8rem; }
 
 /* ============ TABLES & LISTS ============ */
+.table-wrap { max-width: 100%; overflow-x: auto; }
 .record-list { padding: 0; list-style: none; }
 .record-list:not(:empty) { margin-top: .55rem; border-top: 1px solid var(--line); }
 .record-list li { border-bottom: 1px solid var(--line); padding: .75rem 0; overflow-wrap: anywhere; }
@@ -319,7 +331,7 @@ button:disabled { cursor: not-allowed; opacity: .62; }
 .quick-start { margin: 1rem 0 0; padding: 1rem; border:1px solid var(--line); border-radius: 14px; background: linear-gradient(180deg, color-mix(in srgb, var(--teal-bg) 55%, var(--white)), var(--white)); }
 .quick-start-head { display:flex; justify-content:space-between; gap:1rem; align-items:flex-start; margin-bottom:.85rem; flex-wrap:wrap; }
 .quick-start h2 { margin:.15rem 0 .25rem; font-size:1.2rem; }
-.quick-steps { list-style:none; padding:0; margin:0; display:grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap:.75rem; }
+.quick-steps { list-style:none; padding:0; margin:0; display:grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap:.75rem; }
 .quick-step { display:flex; gap:.75rem; padding:.85rem; border:1px solid var(--line); border-radius:12px; background:var(--white); }
 .step-num { width:1.6rem; height:1.6rem; border-radius:999px; display:inline-flex; align-items:center; justify-content:center; background:var(--ink); color:#fff; font-size:.8rem; font-weight:700; flex:0 0 auto; }
 .quick-step strong { display:block; margin-bottom:.15rem; }
@@ -373,7 +385,7 @@ button:disabled { cursor: not-allowed; opacity: .62; }
   .auth-lead p:last-child { margin-top: .6rem; max-width: 42ch; }
   .auth-lead .eyebrow { margin-bottom: .55rem; }
   .auth-workspace { justify-items: start; }
-  .section-grid, .metrics { grid-template-columns: minmax(0, 1fr); }
+  .section-grid, .section-grid.reverse, .metrics, .mission-hero { grid-template-columns: minmax(0, 1fr); }
   .metric + .metric { border-inline-start: 0; border-top: 1px solid var(--line); }
   .form-panel { border-inline-start: 0; border-top: 1px solid var(--line); padding: .85rem 0 0; }
 }
@@ -438,8 +450,6 @@ button:disabled { cursor: not-allowed; opacity: .62; }
 .auth-panel { width: min(100%, 25rem); border-top: 3px solid var(--rust); padding-block: 1.4rem; }
 .auth-panel h1 { margin: .6rem 0; font-size: clamp(2.15rem, 4vw, 3.65rem); }
 .auth-panel form { margin-top: 1.5rem; }
-.auth-switch { margin-top: 1rem; border-top: 1px solid var(--line); padding-top: .35rem; color: var(--muted); font-size: .875rem; }
-.auth-switch span { margin-right: .25rem; }
 
 /* ============ DARK MODE AUTH ============ */
 :root[data-theme='dark'] .auth-intro { background-image: linear-gradient(135deg, #0d1418 18%, #1a2a31 100%); }

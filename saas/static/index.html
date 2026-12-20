@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#17252d">
-  <meta name="description" content="POSTLINE OS - Secure, sandbox-first email infrastructure control plane">
-  <title>POSTLINE OS | Control Plane</title>
+  <meta name="description" content="PostLineOs - Secure, sandbox-first email infrastructure control plane">
+  <title>PostLineOs | Control Plane</title>
   <link rel="icon" href="/assets/saas/logo.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/assets/saas/dashboard.css">
   <script src="/assets/saas/dashboard.js" defer></script>
@@ -25,7 +25,7 @@
   <main id="wait-view" class="wait-view">
     <div class="wait-panel boot-panel">
       <div class="boot-top">
-        <div class="brand-lockup" aria-label="POSTLINE OS by @i2stech-ltd.tech"><span class="brand"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32" width="28" height="28" fill="none" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="plg-boot" x1="4" y1="4" x2="28" y2="28" gradientUnits="userSpaceOnUse"><stop stop-color="#d96a4a"/><stop offset="1" stop-color="#8f3f2d"/></linearGradient></defs><rect x="2.5" y="2.5" width="27" height="27" rx="8.5" fill="url(#plg-boot)"/><path d="M9 11.5h8.5a3.5 3.5 0 0 1 0 7H12v3" stroke="#fbf7f0" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 11.5v7" stroke="#fbf7f0" stroke-width="1.8" stroke-linecap="round"/><path d="M20.5 20.5 23 23" stroke="#fbf7f0" stroke-width="1.8" stroke-linecap="round"/></svg></span>POSTLINE OS</span>
+        <div class="brand-lockup" aria-label="PostLineOs by @i2stech-ltd.tech"><span class="brand"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32" width="28" height="28" fill="none" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="plg-boot" x1="4" y1="4" x2="28" y2="28" gradientUnits="userSpaceOnUse"><stop stop-color="#d96a4a"/><stop offset="1" stop-color="#8f3f2d"/></linearGradient></defs><rect x="2.5" y="2.5" width="27" height="27" rx="8.5" fill="url(#plg-boot)"/><path d="M9 11.5h8.5a3.5 3.5 0 0 1 0 7H12v3" stroke="#fbf7f0" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 11.5v7" stroke="#fbf7f0" stroke-width="1.8" stroke-linecap="round"/><path d="M20.5 20.5 23 23" stroke="#fbf7f0" stroke-width="1.8" stroke-linecap="round"/></svg></span>PostLineOs</span>
         <span class="brand-byline">by @i2stech-ltd</span></div>
         <span class="boot-pill">Operator Console</span>
       </div>
@@ -42,68 +42,36 @@
       <div class="boot-meta" aria-label="Console capabilities">
         <span>Sandbox-first / Live gated</span>
         <span>Audited actions</span>
-        <span>Tenant scoped</span>
+        <span>Owner only</span>
       </div>
       <noscript><p class="notice is-error">JavaScript is required to sign in and use the console.</p></noscript>
     </div>
   </main>
 
   <main id="auth-view" class="auth-layout" hidden>
-    <!-- Verification code input hidden within auth for now; will be shown via CSS -->
-  </main>
-
-  <main id="verify-view" class="verify-layout" hidden>
-    <div class="verify-panel">
-      <div class="verify-top">
-        <div class="brand-lockup" aria-label="POSTLINE OS by @i2stech-ltd.tech"><span class="brand"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32" width="28" height="28" fill="none" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="plg-verify" x1="4" y1="4" x2="28" y2="28" gradientUnits="userSpaceOnUse"><stop stop-color="#d96a4a"/><stop offset="1" stop-color="#8f3f2d"/></linearGradient></defs><rect x="2.5" y="2.5" width="27" height="27" rx="8.5" fill="url(#plg-verify)"/><path d="M9 11.5h8.5a3.5 3.5 0 0 1 0 7H12v3" stroke="#fbf7f0" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 11.5v7" stroke="#fbf7f0" stroke-width="1.8" stroke-linecap="round"/></svg></span>POSTLINE OS</span>
-        <span class="brand-byline">by @i2stech-ltd</span></div>
-      </div>
-      <p class="eyebrow">Email Verification</p>
-      <h2 class="verify-title">Verify your email address</h2>
-      <p class="verify-subtext">A verification code has been sent to your email address.</p>
-      <form id="verify-form" method="post" autocomplete="off">
-        <fieldset id="verify-fields" class="fields" aria-label="Verification code">
-          <label>Verification code<input id="verify-code" name="code" type="number" autocomplete="off" maxlength="6" required></label>
-        </fieldset>
-        <div class="form-actions">
-          <button id="verify-submit" type="submit" class="button primary">Verify</button>
-          <button id="verify-resend" type="button" class="button secondary" hidden>Resend code</button>
-          <button id="verify-cancel" type="button" class="text-button" hidden>Cancel</button>
-        </div>
-        <p id="verify-status" class="notice" role="status"></p>
-      </form>
-    </div>
-  </main>
-
-  <main id="console-view" class="console-layout" hidden>
     <aside class="auth-intro" aria-labelledby="auth-intro-title">
-      <div class="brand-lockup" aria-label="POSTLINE OS by @i2stech-ltd.tech"><span class="brand"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32" width="28" height="28" fill="none" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="plg-auth" x1="4" y1="4" x2="28" y2="28" gradientUnits="userSpaceOnUse"><stop stop-color="#d96a4a"/><stop offset="1" stop-color="#8f3f2d"/></linearGradient></defs><rect x="2.5" y="2.5" width="27" height="27" rx="8.5" fill="url(#plg-auth)"/><path d="M9 11.5h8.5a3.5 3.5 0 0 1 0 7H12v3" stroke="#fbf7f0" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 11.5v7" stroke="#fbf7f0" stroke-width="1.8" stroke-linecap="round"/></svg></span>POSTLINE OS</span>
+      <div class="brand-lockup" aria-label="PostLineOs by @i2stech-ltd.tech"><span class="brand"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32" width="28" height="28" fill="none" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="plg-auth" x1="4" y1="4" x2="28" y2="28" gradientUnits="userSpaceOnUse"><stop stop-color="#d96a4a"/><stop offset="1" stop-color="#8f3f2d"/></linearGradient></defs><rect x="2.5" y="2.5" width="27" height="27" rx="8.5" fill="url(#plg-auth)"/><path d="M9 11.5h8.5a3.5 3.5 0 0 1 0 7H12v3" stroke="#fbf7f0" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 11.5v7" stroke="#fbf7f0" stroke-width="1.8" stroke-linecap="round"/></svg></span>PostLineOs</span>
         <span class="brand-byline">by @i2stech-ltd</span></div>
       <div class="auth-lead">
         <p class="eyebrow">Transactional email · Control Plane</p>
         <h2 id="auth-intro-title">Test the send, not the inbox.</h2>
-        <p>Provision an API key, verify domain ownership, and inspect test requests without sending real email.</p>
+        <p>Sign in to send and inspect sandbox tests without sending real email. Verify a sender domain when you’re ready to set up live sending.</p>
       </div>
-      <div class="auth-route" aria-hidden="true"><span>API request</span><i class="route-line"></i><span>Sandbox</span></div>
+      <div class="auth-route" aria-hidden="true"><span>Send test</span><i class="route-line"></i><span>Sandbox</span></div>
     </aside>
     <section class="auth-workspace" aria-labelledby="auth-title">
       <div class="auth-panel">
-        <p class="eyebrow">Account access</p>
+        <p class="eyebrow">Owner access</p>
         <h1 id="auth-title" tabindex="-1">Sign in</h1>
-        <p id="auth-description">Open your POSTLINE OS workspace.</p>
+        <p id="auth-description">Use the owner account configured on the server over SSH.</p>
         <form id="auth-form" method="post" autocomplete="off">
-          <fieldset id="auth-fields" class="fields" aria-label="Account credentials">
-            <label id="auth-name-row" hidden>Account name<input id="auth-name" name="name" type="text" autocomplete="off" maxlength="80"></label>
+          <fieldset id="auth-fields" class="fields" aria-label="Owner credentials">
             <label>Email address<input id="auth-email" name="email" type="email" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="254" required></label>
-            <div class="field-with-hint">
-              <label>Password<input id="auth-password" type="password" autocomplete="off" maxlength="128" required></label>
-              <p id="auth-password-hint" class="field-hint" hidden>Use 12–128 characters.</p>
-            </div>
+            <label>Password<input id="auth-password" type="password" autocomplete="off" maxlength="128" required></label>
             <button id="auth-submit" type="submit" class="button primary">Sign in</button>
           </fieldset>
         </form>
         <p id="auth-status" class="notice" role="status"></p>
-        <div class="auth-switch"><span id="auth-prompt">New to POSTLINE OS?</span> <button id="auth-switch" type="button" class="text-button">Create account</button></div>
       </div>
     </section>
   </main>
@@ -111,7 +79,7 @@
   <div id="console-view" class="console-layout" hidden>
     <a class="skip-link" href="#overview">Skip to workspace</a>
     <aside class="sidebar">
-      <div class="sidebar-brand"><div class="brand-lockup" aria-label="POSTLINE OS by @i2stech-ltd.tech"><span class="brand"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32" width="28" height="28" fill="none" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="plg-side" x1="4" y1="4" x2="28" y2="28" gradientUnits="userSpaceOnUse"><stop stop-color="#d96a4a"/><stop offset="1" stop-color="#8f3f2d"/></linearGradient></defs><rect x="2.5" y="2.5" width="27" height="27" rx="8.5" fill="url(#plg-side)"/><path d="M9 11.5h8.5a3.5 3.5 0 0 1 0 7H12v3" stroke="#fbf7f0" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 11.5v7" stroke="#fbf7f0" stroke-width="1.8" stroke-linecap="round"/></svg></span>POSTLINE OS</span>
+      <div class="sidebar-brand"><div class="brand-lockup" aria-label="PostLineOs by @i2stech-ltd.tech"><span class="brand"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32" width="28" height="28" fill="none" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="plg-side" x1="4" y1="4" x2="28" y2="28" gradientUnits="userSpaceOnUse"><stop stop-color="#d96a4a"/><stop offset="1" stop-color="#8f3f2d"/></linearGradient></defs><rect x="2.5" y="2.5" width="27" height="27" rx="8.5" fill="url(#plg-side)"/><path d="M9 11.5h8.5a3.5 3.5 0 0 1 0 7H12v3" stroke="#fbf7f0" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 11.5v7" stroke="#fbf7f0" stroke-width="1.8" stroke-linecap="round"/></svg></span>PostLineOs</span>
         <span class="brand-byline">by @i2stech-ltd</span></div><span class="sidebar-caption eyebrow">Control Plane</span></div>
       <nav aria-label="Workspace">
         <p class="nav-label eyebrow" aria-hidden="true">Workspace</p>
@@ -139,10 +107,10 @@
       </div>
     </aside>
 
-    <main class="workspace" aria-label="Postline workspace">
+    <main class="workspace" aria-label="PostLineOs workspace">
       <section id="overview" aria-labelledby="overview-title" tabindex="-1">
         <header class="workspace-header">
-          <div><p class="eyebrow">Workspace / Email Infrastructure</p><h1 id="overview-title">POSTLINE OS control plane</h1><p>Self-hosted email infrastructure: verify domains, configure DNS/DKIM/DMARC/SPF, manage API keys/webhooks, and send safe sandbox or operator-gated live tests.</p></div>
+          <div><p class="eyebrow">Workspace / Email Infrastructure</p><h1 id="overview-title">PostLineOs control plane</h1><p>Self-hosted email infrastructure: verify domains, configure DNS/DKIM/DMARC/SPF, manage API keys/webhooks, and send safe sandbox or operator-gated live tests.</p></div>
           <div class="header-actions">
             <button id="open-setup" type="button" class="button secondary">Open setup</button>
             <button id="refresh" type="button" class="button secondary">Refresh data</button>
@@ -151,17 +119,16 @@
         <p id="account-status" class="notice" role="status"></p>
         <div class="quick-start" aria-labelledby="quick-start-title">
           <div class="quick-start-head">
-            <div><p class="eyebrow">Getting started</p><h2 id="quick-start-title">Go live in 4 safe steps</h2><p class="field-hint">ESP-ready flow: API key → verified domain → DNS/MTA bootstrap → sandbox test, then gated live send.</p></div>
+            <div><p class="eyebrow">Getting started</p><h2 id="quick-start-title">From sandbox to live</h2><p class="field-hint">Start with a sandbox test. Verify a sender domain and complete setup before trying a gated live send.</p></div>
             <span id="overview-mode-badge" class="badge">Mode: checking…</span>
           </div>
           <ol class="quick-steps">
-            <li class="quick-step"><span class="step-num">1</span><div><div class="quick-step-top"><strong>Create API key</strong><span id="qs-key" class="badge">Pending</span></div><p>Use it for Send test, CLI, and API.</p><button type="button" class="text-button" data-goto="keys">Open API keys</button></div></li>
-            <li class="quick-step"><span class="step-num">2</span><div><div class="quick-step-top"><strong>Add & verify domain</strong><span id="qs-domain" class="badge">Pending</span></div><p>Prove ownership before any real sending.</p><button type="button" class="text-button" data-goto="domains">Open domains</button></div></li>
-            <li class="quick-step"><span class="step-num">3</span><div><div class="quick-step-top"><strong>Run setup / bootstrap</strong><span id="qs-setup" class="badge">Pending</span></div><p>DNS/DKIM/PTR/MTA checks and server commands.</p><button type="button" class="text-button" data-goto="setup">Open setup</button></div></li>
-            <li class="quick-step"><span class="step-num">4</span><div><div class="quick-step-top"><strong>Send test</strong><span id="qs-send" class="badge">Pending</span></div><p>Sandbox by default. Switch to Live when ready.</p><button type="button" class="text-button" data-goto="send">Open send test</button></div></li>
+            <li class="quick-step"><span class="step-num">1</span><div><div class="quick-step-top"><strong>Send a sandbox test</strong></div><p>Use your owner session to test without delivering email.</p><button type="button" class="text-button" data-goto="send">Open send test</button></div></li>
+            <li class="quick-step"><span class="step-num">2</span><div><div class="quick-step-top"><strong>Add & verify domain</strong><span id="qs-domain" class="badge">Checking…</span></div><p>Prove ownership before any real sending.</p><button type="button" class="text-button" data-goto="domains">Open domains</button></div></li>
+            <li class="quick-step"><span class="step-num">3</span><div><div class="quick-step-top"><strong>Configure live sending</strong><span id="qs-setup" class="badge">Checking…</span></div><p>Complete the infrastructure checks before the operator enables live sending.</p><button type="button" class="text-button" data-goto="setup">Open setup</button></div></li>
           </ol>
         </div>
-        <div class="metrics">
+        <div class="metrics quota-metrics">
           <div class="metric">
             <h2>Monthly sandbox quota</h2>
             <p class="metric-reading"><span id="sandbox-used"></span><span class="metric-limit"> / <span id="sandbox-limit"></span></span></p>
@@ -171,15 +138,6 @@
             <h2>Monthly live quota</h2>
             <p class="metric-reading"><span id="live-used"></span><span class="metric-limit"> / <span id="live-limit"></span></span></p>
             <p><span id="live-enabled" class="badge"></span></p>
-          </div>
-          <div class="metric plan">
-            <h2>Subscription</h2>
-            <p><code id="subscription-status" class="badge"></code></p>
-            <div class="button-row">
-              <button id="checkout" type="button" class="button secondary">Open checkout</button>
-              <button id="portal" type="button" class="text-button">Manage billing</button>
-            </div>
-            <p id="billing-status" class="notice" role="status"></p>
           </div>
         </div>
         <div class="section-grid overview-grid">
@@ -198,7 +156,7 @@
       </section>
 
       <section id="keys" class="workspace-section" aria-labelledby="keys-title" tabindex="-1">
-        <header class="section-heading"><p class="eyebrow">01 / Credentials</p><h2 id="keys-title">API keys</h2><p>Keys authenticate API requests for this account. Revoke keys you no longer use.</p></header>
+        <header class="section-heading"><p class="eyebrow">01 / Optional integrations</p><h2 id="keys-title">API keys</h2><p>Create a key for external API or CLI integrations. The owner dashboard, including Send test, does not need one. Revoke keys you no longer use.</p></header>
         <div class="section-grid">
           <div class="records">
             <h3>Account keys</h3>
@@ -262,18 +220,14 @@
       </section>
 
       <section id="send" class="workspace-section" aria-labelledby="send-title" tabindex="-1">
-        <header class="section-heading"><p class="eyebrow">03 / Dispatch</p><h2 id="send-title">Send test</h2><p>Submit a sandbox test (default) or, once configured and explicitly enabled, a gated live test. No bypasses: live sends require verified domain, subscription/eligibility, quota, and operator-enabled live config.</p></header>
+        <header class="section-heading"><p class="eyebrow">03 / Dispatch</p><h2 id="send-title">Send test</h2><p>Use your owner session to submit a sandbox test (default) or a gated live test. Live sends require a verified sender domain, available quota, and an operator-enabled live configuration.</p></header>
         <div class="section-grid compose-grid">
           <form id="sandbox-form" class="compose-form" method="post" autocomplete="off" aria-labelledby="compose-title">
             <h3 id="compose-title">Compose message</h3>
             <fieldset id="sandbox-fields" class="fields" aria-label="Send message details">
-              <div class="field-with-hint">
-                <label>API key<input id="sandbox-key" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="sandbox-key-hint" required></label>
-                <p id="sandbox-key-hint" class="field-hint">Paste an API key for this account. The field clears when you submit.</p>
-              </div>
               <label>Mode<select id="send-mode" name="mode">
                 <option value="sandbox" selected>Sandbox (safe test, no real delivery)</option>
-                <option value="live">Live (operator-enabled, gated)</option>
+                <option value="live" disabled>Live (operator-enabled, gated)</option>
               </select></label>
               <div class="address-fields">
                 <label>Sender<input name="sender" type="email" placeholder="sender@example.com" autocapitalize="none" spellcheck="false" maxlength="254" required></label>
@@ -300,7 +254,7 @@
       </section>
 
       <section id="history" class="workspace-section" aria-labelledby="history-title" tabindex="-1">
-        <header class="section-heading"><p class="eyebrow">04 / Message log</p><h2 id="history-title">Message history</h2><p>Review recorded requests and their status. A status alone is not proof of delivery.</p><a id="export-messages" class="button secondary" href="/v1/exports/messages" download>Download CSV</a></header>
+        <header class="section-heading"><p class="eyebrow">04 / Message log</p><h2 id="history-title">Message history</h2><p>Review recorded requests and transport status. A local queue entry or SMTP acceptance does not confirm inbox delivery.</p><a id="export-messages" class="button secondary" href="/v1/exports/messages" download>Download CSV</a></header>
         <p id="history-status" class="notice" role="status"></p>
         <div id="history-table" class="table-wrap" role="region" aria-label="Message history table" tabindex="0" hidden>
           <table>
@@ -614,7 +568,7 @@
         </div>
         <div class="records setup-commands">
           <h3>Terminal commands</h3>
-          <p class="field-hint">Run these on the server or from an operator machine with API access.</p>
+          <p class="field-hint">Optional command-line operations. Commands that use an API key are for CLI integration, not browser setup.</p>
           <pre id="setup-commands" class="code-block" aria-label="Setup commands"></pre>
         </div>
       </section>
@@ -650,17 +604,50 @@
         <p id="health-status" class="notice" role="status"></p>
         <div class="metrics operational-metrics">
           <div class="metric"><h2>Total messages</h2><p class="metric-reading"><span id="stat-total">—</span></p><p>Requests recorded for this workspace.</p></div>
-          <div class="metric"><h2>Non-sandbox / 24h</h2><p class="metric-reading"><span id="stat-sent">—</span></p><p>Queued or submitted requests only.</p></div>
+          <div class="metric"><h2>Non-sandbox / 24h</h2><p class="metric-reading"><span id="stat-sent">—</span></p><p>Requests recorded, not confirmed deliveries.</p></div>
           <div class="metric"><h2>Verified domains</h2><p class="metric-reading"><span id="stat-domains">—</span></p><p>Domains with verified ownership.</p></div>
           <div class="metric"><h2>Suppressed</h2><p class="metric-reading"><span id="stat-suppressed">—</span></p><p>Addresses blocked for this workspace.</p></div>
         </div>
         <div class="button-row health-row">
           <span class="badge">API <span id="health-version">—</span></span>
           <span id="health-database" class="badge">Database —</span>
-          <span id="health-billing" class="badge">Billing —</span>
           <span id="health-live" class="badge">Live pipeline —</span>
           <span id="health-ai" class="badge">AI —</span>
         </div>
+        <section class="analytics" aria-labelledby="analytics-title" aria-describedby="analytics-scope analytics-note">
+          <header class="analytics-header">
+            <h3 id="analytics-title">Engagement &amp; feedback</h3>
+            <p id="analytics-scope">Last 7 days · Sandbox excluded</p>
+          </header>
+          <p id="analytics-status" class="notice" role="status"></p>
+          <div id="analytics-metrics" class="metrics analytics-metrics">
+            <div class="metric">
+              <h4>Opens</h4>
+              <dl>
+                <div><dt>Likely human</dt><dd data-analytics-count="opens.human">—</dd></div>
+                <div><dt>Automated</dt><dd data-analytics-count="opens.machine">—</dd></div>
+                <div><dt>Unclassified</dt><dd data-analytics-count="opens.unknown">—</dd></div>
+              </dl>
+            </div>
+            <div class="metric">
+              <h4>Clicks</h4>
+              <dl>
+                <div><dt>Likely human</dt><dd data-analytics-count="clicks.human">—</dd></div>
+                <div><dt>Automated</dt><dd data-analytics-count="clicks.machine">—</dd></div>
+                <div><dt>Unclassified</dt><dd data-analytics-count="clicks.unknown">—</dd></div>
+              </dl>
+            </div>
+            <div class="metric">
+              <h4>Delivery feedback</h4>
+              <dl>
+                <div><dt>Reported delivered</dt><dd data-analytics-count="feedback.delivered">—</dd></div>
+                <div><dt>Bounced</dt><dd data-analytics-count="feedback.bounced">—</dd></div>
+                <div><dt>Complaints</dt><dd data-analytics-count="feedback.complained">—</dd></div>
+              </dl>
+            </div>
+          </div>
+          <p id="analytics-note" class="analytics-note">PostLineOs does not add open or click tracking to outgoing mail. These counts come from integrations that report events. Email clients can block or prefetch tracking, so an event is not proof of human activity or inbox placement. Zero means no events were reported; a dash means the count is unavailable.</p>
+        </section>
         <div class="records audit-records">
           <h3>Recent account activity</h3>
           <p id="audit-status" class="notice" role="status"></p>
@@ -691,7 +678,7 @@
     </div>
 
     <div id="toasts" class="toasts" aria-live="polite" aria-atomic="true"></div>
-  </main>
+  </div>
 
   <!-- Floating vector accent shapes -->
   <div class="vector-accent top-left" aria-hidden="true"></div>

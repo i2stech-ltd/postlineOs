@@ -28,7 +28,7 @@ def _request(method: str, origin: str, path: str, key: str | None, body: dict | 
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="postline-os", description="POSTLINE OS headless CLI")
+    parser = argparse.ArgumentParser(prog="postline-os", description="PostLineOs headless CLI")
     parser.add_argument("--origin", default=os.environ.get("POSTLINE_ORIGIN", "http://127.0.0.1:8000"))
     parser.add_argument("--key", default=os.environ.get("POSTLINE_API_KEY"))
     sub = parser.add_subparsers(dest="command", required=True)

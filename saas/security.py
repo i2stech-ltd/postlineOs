@@ -7,8 +7,12 @@ import sqlite3
 import time
 from contextlib import closing
 from threading import BoundedSemaphore
+from uuid import uuid4
 
 from fastapi import HTTPException, Request, Response
+
+from .config import normalize_mailbox
+from .db import Database, record_audit
 
 SESSION_COOKIE = "saas_session"
 SESSION_TTL = 7 * 24 * 60 * 60
@@ -48,6 +52,69 @@ def _derive_password(password: str, salt: bytes) -> bytes:
 def new_password(password: str) -> tuple[bytes, bytes]:
     salt = secrets.token_bytes(16)
     return salt, _derive_password(password, salt)
+
+
+def _validated_owner_password(password: str) -> tuple[bytes, bytes]:
+    if not 12 <= len(password) <= 128 or not password.strip():
+        raise ValueError("The owner password must contain 12–128 characters")
+    return new_password(password)
+
+
+def _insert_local_owner(
+    connection: sqlite3.Connection, name: str, email: str, salt: bytes, derived: bytes
+) -> str:
+    owner = str(uuid4())
+    connection.execute(
+        "INSERT INTO tenants (id, name, email) VALUES (?, ?, ?)", (owner, name, email)
+    )
+    connection.execute(
+        "INSERT INTO owner_credentials (tenant_id, salt, password_hash) VALUES (?, ?, ?)",
+        (owner, salt, derived),
+    )
+    record_audit(connection, owner, "local", "owner.created", "tenant", owner)
+    return owner
+
+
+def create_local_owner(db: Database, name: str, email: str, password: str) -> str:
+    if not 1 <= len(name.strip()) <= 80 or not name.isprintable():
+        raise ValueError("Enter an owner name of 1–80 printable characters")
+    email = normalize_mailbox(email).lower()
+    salt, derived = _validated_owner_password(password)
+    with db.transaction() as connection:
+        if connection.execute("SELECT 1 FROM tenants LIMIT 1").fetchone():
+            raise ValueError("An owner already exists; use reset-password to recover access")
+        return _insert_local_owner(connection, name.strip(), email, salt, derived)
+
+
+def _seed_local_owner(db: Database, email: str, password: str) -> bool:
+    email = normalize_mailbox(email)
+    with db.transaction() as connection:
+        current = connection.execute(
+            "SELECT t.email, c.salt, c.password_hash FROM tenants t "
+            "LEFT JOIN owner_credentials c ON c.tenant_id = t.id LIMIT 1"
+        ).fetchone()
+        if current is not None:
+            return current["email"] == email and current["salt"] is not None and check_password(password, current)
+        salt, derived = _validated_owner_password(password)
+        _insert_local_owner(connection, "Owner", email, salt, derived)
+    return True
+
+
+def reset_local_owner_password(db: Database, password: str) -> None:
+    salt, derived = _validated_owner_password(password)
+    with db.transaction() as connection:
+        owners = connection.execute("SELECT id FROM tenants LIMIT 2").fetchall()
+        if len(owners) != 1:
+            raise ValueError("Password reset requires exactly one existing owner")
+        owner = owners[0]["id"]
+        connection.execute(
+            "INSERT INTO owner_credentials (tenant_id, salt, password_hash) VALUES (?, ?, ?) "
+            "ON CONFLICT(tenant_id) DO UPDATE SET salt = excluded.salt, password_hash = excluded.password_hash",
+            (owner, salt, derived),
+        )
+        connection.execute("DELETE FROM owner_sessions WHERE tenant_id = ?", (owner,))
+        connection.execute("DELETE FROM api_keys WHERE tenant_id = ?", (owner,))
+        record_audit(connection, owner, "local", "owner.password_reset", "tenant", owner)
 
 
 def check_password(password: str, credential: sqlite3.Row | None) -> bool:
@@ -162,3 +229,63 @@ def consume_request_limits(
             raise HTTPException(
                 429, "Too many requests", headers={"Retry-After": str(expires_at - now)}
             )
+
+
+def main() -> int:
+    import argparse
+    import os
+    import sys
+    import warnings
+    from getpass import GetPassWarning, getpass
+
+    parser = argparse.ArgumentParser(description="Manage the local PostLineOs owner over SSH.")
+    parser.add_argument("--db", default=os.environ.get("SAAS_DB_PATH", "data/saas.sqlite3"))
+    commands = parser.add_subparsers(dest="command", required=True)
+    create = commands.add_parser("create-owner", help="Create the first and only owner")
+    create.add_argument("--name", required=True)
+    create.add_argument("--email", required=True)
+    commands.add_parser("reset-password", help="Reset the owner password and revoke sessions and API keys")
+    commands.add_parser("seed-owner", help="Seed the first managed owner from installer input")
+    args = parser.parse_args()
+    os.umask(0o077)
+    if args.command == "seed-owner":
+        try:
+            if sys.stdin.isatty():
+                raise ValueError
+            credentials = re.fullmatch(
+                rb"Email: (owner@postline\.invalid)\nPassword: ([A-Za-z0-9_-]{43})\n",
+                sys.stdin.buffer.read(128),
+            )
+            if credentials is None:
+                raise ValueError
+            email, password = (field.decode("ascii") for field in credentials.groups())
+            db = Database(args.db)
+            db.initialize()
+            return 0 if _seed_local_owner(db, email, password) else 3
+        except (OSError, ValueError, sqlite3.Error, RuntimeError, KeyboardInterrupt):
+            parser.exit(1, "Could not seed the managed dashboard owner.\n")
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", GetPassWarning)
+            password = getpass("Owner password: ")
+            if password != getpass("Confirm password: "):
+                parser.exit(1, "Passwords did not match.\n")
+        db = Database(args.db)
+        db.initialize()
+        if args.command == "create-owner":
+            create_local_owner(db, args.name, args.email, password)
+            print("Owner created. Sign in with the configured email and password.")
+        else:
+            reset_local_owner_password(db, password)
+            print("Password reset. Existing sessions and API keys have been revoked.")
+    except (GetPassWarning, EOFError, KeyboardInterrupt):
+        parser.exit(1, "Owner setup requires an interactive terminal for hidden password input.\n")
+    except ValueError as error:
+        parser.exit(1, f"{error}\n")
+    except (OSError, sqlite3.Error, RuntimeError):
+        parser.exit(1, "Could not update the local database; check its path and permissions.\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

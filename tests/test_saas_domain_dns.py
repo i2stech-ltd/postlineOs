@@ -8,7 +8,6 @@ from email.message import Message
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from time import time
 from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
@@ -18,8 +17,10 @@ from fastapi.testclient import TestClient
 
 from saas.app import create_app
 from saas.config import Settings
+from saas.security import create_local_owner
 
 CSRF = {"X-SaaS-Request": "1"}
+PASSWORD = "local test password"
 DOMAIN = "mail.notexample.test"
 ZONE_ID = "abcdef0123456789abcdef0123456789"
 TOKEN = "synthetic_one_time_cloudflare_token_321"
@@ -48,8 +49,10 @@ class DomainDnsTests(unittest.TestCase):
             direct_recipients=("to@example.test",),
         )
         self.app = create_app(self.settings)
+        email = "primary@example.test"
+        create_local_owner(self.app.state.db, "Workspace", email, PASSWORD)
         self.owner = self.make_client()
-        self.tenant_id = self.register(self.owner, "primary@example.test")
+        self.login(self.owner, email)
         self.proof = self.add_domain(self.owner, DOMAIN)
         self.zone = {"id": ZONE_ID, "name": DOMAIN}
         self.records: list[dict] = []
@@ -85,18 +88,13 @@ class DomainDnsTests(unittest.TestCase):
             TestClient(self.app, base_url=self.settings.public_origin)
         )
 
-    def register(self, client: TestClient, email: str) -> str:
+    def login(self, client: TestClient, email: str) -> None:
         response = client.post(
-            "/v1/auth/register",
+            "/v1/auth/login",
             headers=CSRF,
-            json={
-                "email": email,
-                "password": "local test password",
-                "name": "Workspace",
-            },
+            json={"email": email, "password": PASSWORD},
         )
-        self.assertEqual(response.status_code, 201, response.text)
-        return response.json()["id"]
+        self.assertEqual(response.status_code, 200, response.text)
 
     def add_domain(self, client: TestClient, domain: str) -> dict:
         response = client.post("/v1/domains", headers=CSRF, json={"domain": domain})
@@ -184,6 +182,26 @@ class DomainDnsTests(unittest.TestCase):
         self.assertEqual(self.writes, [created])
         self.resolver.assert_not_called()
 
+    def test_bootstrap_verifies_only_after_exact_ownership_proof_is_visible(self) -> None:
+        payload = {
+            **BODY,
+            "domain": DOMAIN,
+            "source_ip": "8.8.4.4",
+            "inbound_mx": "mx.example.test",
+            "confirm": True,
+        }
+        for records, expected in (
+            ([], False),
+            ([SimpleNamespace(strings=(self.proof["record_value"].encode("ascii"),))], True),
+        ):
+            with self.subTest(verified=expected), patch("saas.app.provision_dns") as provision:
+                self.resolver.return_value = records
+                response = self.owner.post("/v1/bootstrap/cloudflare", headers=CSRF, json=payload)
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["verified"], expected)
+                self.assertEqual(self.owner.get("/v1/domains").json()[0]["verified"], expected)
+                provision.assert_called_once()
+
     def test_accepts_dot_bound_parent_and_rejects_unrelated_zones(self) -> None:
         for name, zone_id in (
             ("example.test", ZONE_ID),
@@ -200,7 +218,7 @@ class DomainDnsTests(unittest.TestCase):
         self.assertEqual(self.publish().json(), {"status": "created"})
         self.assertEqual(self.writes[0]["name"], self.proof["record_name"])
 
-    def test_only_owner_with_csrf_and_exact_tenant_claim_can_publish(self) -> None:
+    def test_only_owner_with_csrf_and_exact_instance_claim_can_publish(self) -> None:
         path = f"/v1/domains/{DOMAIN}/cloudflare"
         anonymous = self.make_client()
         key = self.owner.post("/v1/keys", headers=CSRF, json={"name": "Mail"}).json()[
@@ -219,8 +237,14 @@ class DomainDnsTests(unittest.TestCase):
             ).status_code,
             403,
         )
-        other = self.make_client()
-        self.register(other, "other@example.test")
+        other_settings = replace(
+            self.settings, db_path=self.settings.db_path.with_name("other-dns.sqlite3")
+        )
+        other_app = create_app(other_settings)
+        email = "other@example.test"
+        create_local_owner(other_app.state.db, "Other workspace", email, PASSWORD)
+        other = self.enterContext(TestClient(other_app, base_url=other_settings.public_origin))
+        self.login(other, email)
         self.add_domain(other, "notexample.test")
         self.assertEqual(self.publish(other).status_code, 404)
         self.https.assert_not_called()
@@ -245,11 +269,6 @@ class DomainDnsTests(unittest.TestCase):
         key = self.owner.post("/v1/keys", headers=CSRF, json={"name": "Mail"}).json()[
             "secret"
         ]
-        with self.app.state.db.transaction() as connection:
-            connection.execute(
-                "INSERT INTO billing_subscriptions (tenant_id, stripe_customer_id, status, current_period_end) VALUES (?, 'cus_mock', 'active', ?)",
-                (self.tenant_id, int(time()) + 600),
-            )
         payload = {
             "sender": f"from@{DOMAIN}",
             "recipient": "to@example.test",
@@ -284,15 +303,9 @@ class DomainDnsTests(unittest.TestCase):
             403,
         )
         self.app.state.settings = self.settings
-        with self.app.state.db.transaction() as connection:
-            connection.execute(
-                "UPDATE billing_subscriptions SET status = 'inactive' WHERE tenant_id = ?",
-                (self.tenant_id,),
-            )
-        self.assertEqual(
-            self.owner.post("/v1/messages", json=payload, headers=headers).status_code,
-            403,
-        )
+        response = self.owner.post("/v1/messages", json=payload, headers=headers)
+        self.assertEqual(response.status_code, 202, response.text)
+        self.assertEqual(response.json()["status"], "queued")
 
     def test_invalid_credentials_are_redacted_and_never_fall_back(self) -> None:
         path = f"/v1/domains/{DOMAIN}/cloudflare"

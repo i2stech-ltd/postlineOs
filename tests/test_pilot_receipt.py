@@ -9,7 +9,12 @@ from typing import Any, cast
 from unittest.mock import MagicMock, Mock, patch
 
 from engine import pilot_receipt
-from engine.pilot_receipt import PilotReceiptError, check_receipt, wait_for_receipt
+from engine.pilot_receipt import (
+    PilotReceiptError,
+    check_mailbox,
+    check_receipt,
+    wait_for_receipt,
+)
 
 _MESSAGE_ID = "<single.42@sender.example>"
 _SENDER = "Pilot+Tx@sender.example"
@@ -302,6 +307,32 @@ class ReceiptIMAPTest(unittest.TestCase):
             wait_seconds=wait_seconds,
             **_EXPECTED,
         )
+
+    def test_mailbox_preflight_opens_readonly_without_reading_messages(self) -> None:
+        check_mailbox(host=_HOST, user=_USER, password=_PASSWORD, mailbox=_MAILBOX)
+        self.assertEqual(self.wire.commands[-1], b'EXAMINE "Pilot receipts"')
+        self.assertEqual(
+            {command.split()[0] for command in self.wire.commands},
+            {b"CAPABILITY", b"LOGIN", b"EXAMINE"},
+        )
+        self.sleep.assert_not_called()
+        self.wire.close.assert_called_once_with()
+
+    def test_mailbox_preflight_fails_if_login_or_mailbox_is_unavailable(self) -> None:
+        for status, error in (
+            ("login_status", "Pilot IMAP connection or protocol failed"),
+            ("select_status", "IMAP could not open the pilot mailbox read-only"),
+        ):
+            self.wire = _Wire()
+            self.wrap.return_value = self.wire
+            setattr(self.wire, status, b"NO")
+            with self.subTest(status=status), self.assertRaisesRegex(
+                PilotReceiptError, error
+            ):
+                check_mailbox(
+                    host=_HOST, user=_USER, password=_PASSWORD, mailbox=_MAILBOX
+                )
+            self.wire.close.assert_called_once_with()
 
     def test_tls_verified_readonly_header_only_poll(self) -> None:
         self.wire.search.appendleft(b"* SEARCH\r\n")

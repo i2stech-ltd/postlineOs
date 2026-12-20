@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import csv
 import hashlib
 import json
 import os
@@ -10,26 +11,34 @@ import subprocess
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from email.headerregistry import Address
 from email.message import EmailMessage
 from email.policy import SMTP
 from email.utils import formatdate, make_msgid
+from io import StringIO
+from ipaddress import IPv4Address
 from pathlib import Path
 from stat import S_IMODE, S_ISDIR, S_ISREG, S_ISSOCK
 from tempfile import TemporaryDirectory
-from time import monotonic, sleep
+from time import monotonic, sleep, time
 
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 from engine.cloudflare_client import CloudflareAuth
-from engine.direct_smtp import DeliveryBlocked, DeliveryRejected, DirectSMTP
-from engine.pilot_dns import PilotDNSError, ensure_ptr, provision_dns, verify_mx
-from engine.pilot_receipt import PilotReceiptError, wait_for_receipt
+from engine.direct_smtp import DeliveryBlocked, DeliveryRejected, DirectSMTP, probe_smtp
+from engine.pilot_dns import (
+    PilotDNSError,
+    ensure_ptr,
+    provision_dns,
+    verify_mx,
+    verify_send_only_domain,
+)
+from engine.pilot_receipt import PilotReceiptError, check_mailbox, wait_for_receipt
 
-from .config import normalize_domain, normalize_mailbox
+from .config import _canonical_origin, normalize_domain, normalize_mailbox
 
 _BASE = Path("/opt/sendpower")
 _CONFIG = Path("/etc/sendpower")
@@ -58,22 +67,9 @@ showq    unix  n  -  n  -   1  showq
 _EXAMPLE = {
     "cloudflare_zone_id": "REPLACE_WITH_ZONE_ID",
     "cloudflare_token": "REPLACE_WITH_ZONE_SCOPED_TOKEN",
-    "cloudflare_global_key": "",
-    "cloudflare_email": "",
     "source_ip": "REPLACE_WITH_STATIC_PUBLIC_IPV4",
     "sender": "probe@notify.example.com",
-    "inbound_mx": "mailbox-provider.example.net",
-    "recipient": "controlled-inbox@example.net",
-    "selector": "pilot",
-    "imap_host": "imap.example.net",
-    "imap_user": "controlled-inbox@example.net",
-    "imap_password": "REPLACE_WITH_IMAP_APP_PASSWORD",
-    "authserv_id": "mx.example.net",
-    "mailbox": "INBOX",
-    "dns_wait_seconds": 600,
-    "receipt_wait_seconds": 120,
-    "hetzner_server_id": "",
-    "hetzner_token": "",
+    "recipient": "consenting-tester@example.net",
 }
 
 
@@ -86,12 +82,12 @@ class PilotConfig:
     cloudflare_zone_id: str
     source_ip: str
     sender: str
-    inbound_mx: str
     recipient: str
-    imap_host: str
-    imap_user: str
-    imap_password: str
-    authserv_id: str
+    inbound_mx: str = ""
+    imap_host: str = ""
+    imap_user: str = ""
+    imap_password: str = ""
+    authserv_id: str = ""
     cloudflare_token: str = ""
     cloudflare_global_key: str = ""
     cloudflare_email: str = ""
@@ -112,23 +108,39 @@ class PilotConfig:
         except ValueError as error:
             raise PilotError(str(error)) from None
         try:
-            for key in ("sender", "recipient"):
-                value = normalize_mailbox(getattr(self, key))
+            recipient = normalize_mailbox(self.recipient)
+        except (ValueError, AttributeError, TypeError):
+            raise PilotError(
+                "The one-shot pilot requires exactly one plain email address in recipient"
+            ) from None
+        try:
+            for key, value in (
+                ("sender", normalize_mailbox(self.sender)),
+                ("recipient", recipient),
+            ):
                 if not re.fullmatch(
                     r"[a-zA-Z0-9_][a-zA-Z0-9._+\-]*", value.split("@")[0]
                 ):
                     raise ValueError
                 object.__setattr__(self, key, value)
+            imap = (self.imap_host, self.imap_user, self.imap_password, self.authserv_id)
+            if any(not isinstance(value, str) for value in imap):
+                raise ValueError
+            if any(imap) and (not all(imap) or not self.inbound_mx):
+                raise PilotError(
+                    "Automatic receipt verification requires imap_host, imap_user, "
+                    "imap_password, authserv_id and inbound_mx; omit the IMAP fields for manual confirmation"
+                )
             for key in ("imap_host", "inbound_mx", "authserv_id"):
-                object.__setattr__(self, key, normalize_domain(getattr(self, key)))
+                value = getattr(self, key)
+                if value != "":
+                    object.__setattr__(self, key, normalize_domain(value))
             domain = self.sender.rsplit("@", 1)[1]
             ehlo = normalize_domain(f"mta.{domain}")
             if (
                 domain == self.recipient.rsplit("@", 1)[1]
                 or self.inbound_mx == ehlo
                 or not re.fullmatch(r"[a-fA-F0-9]{32}", self.cloudflare_zone_id)
-                or not self.imap_user
-                or not self.imap_password
                 or any(
                     not value.isascii()
                     or len(value) > 1024
@@ -167,6 +179,10 @@ class PilotConfig:
         object.__setattr__(self, "selector", engine.selector)
         object.__setattr__(self, "domain", domain)
         object.__setattr__(self, "ehlo", ehlo)
+
+    @property
+    def manual_receipt(self) -> bool:
+        return not self.imap_host
 
 
 def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -287,6 +303,31 @@ def _identity_env(config: PilotConfig) -> bytes:
     ).encode("ascii")
 
 
+def _sandbox_environment(current: bytes) -> bytes:
+    origin_key = b"SAAS_PUBLIC_ORIGIN="
+    proxy_key = b"SAAS_TRUST_LOOPBACK_PROXY="
+    lines = current.splitlines(keepends=True)
+    origins = [line for line in lines if line.startswith(origin_key)]
+    proxies = [line for line in lines if line.startswith(proxy_key)]
+    if len(origins) == 1 and proxies == [proxy_key + b"true\n"]:
+        origin = re.fullmatch(rb"SAAS_PUBLIC_ORIGIN=https://([a-z0-9.-]+)\n", origins[0])
+        if origin:
+            hostname = origin[1].decode("ascii")
+            try:
+                url = f"https://{hostname}"
+                if (
+                    "." in hostname
+                    and not hostname.rsplit(".", 1)[-1].isdigit()
+                    and _canonical_origin(url) == url
+                ):
+                    return _SANDBOX.splitlines(keepends=True)[0] + b"".join(
+                        line for line in lines if not line.startswith((origin_key, proxy_key))
+                    )
+            except ValueError:
+                pass
+    return current
+
+
 def _replace_private(path: Path, content: bytes, *, group: int | None = None) -> None:
     with TemporaryDirectory(prefix=".sender-", dir=path.parent) as directory:
         temp = Path(directory) / "file"
@@ -314,9 +355,10 @@ def _install_identity(
     if hashlib.sha256(pem).hexdigest() != verified_digest:
         raise PilotError("The DKIM key no longer matches the verified pilot attempt")
     env = _CONFIG / "app.env"
-    content = _identity_env(config)
+    identity = _identity_env(config)
     current = _read_private(env)
-    if current not in (_SANDBOX, content):
+    sandbox = _sandbox_environment(current)
+    if sandbox not in (_SANDBOX, identity):
         raise PilotError(
             "The managed application environment was modified; no identity was installed"
         )
@@ -330,8 +372,8 @@ def _install_identity(
     else:
         if installed != pem:
             raise PilotError("An unrelated DKIM key exists at the managed key path")
-    if current != content:
-        _replace_private(env, content)
+    if sandbox == _SANDBOX:
+        _replace_private(env, current + identity[len(_SANDBOX):])
     _command(
         "/usr/bin/systemctl",
         "restart",
@@ -340,7 +382,7 @@ def _install_identity(
         timeout=45,
     )
     print(
-        "Verified sender identity installed for SendPower. Customer sending remains disabled.",
+        "Verified sender identity installed for PostLineOs. Customer sending remains disabled.",
         flush=True,
     )
 
@@ -358,15 +400,15 @@ def _sandbox(config: PilotConfig) -> None:
             or not S_ISDIR(directory.st_mode)
             or directory.st_uid != 0
             or S_IMODE(directory.st_mode) != 0o700
-            or _read_private(_CONFIG / "app.env")
+            or _sandbox_environment(_read_private(_CONFIG / "app.env"))
             not in (_SANDBOX, _identity_env(config))
         ):
             raise PilotError(
-                "Requires the unmodified managed SendPower sandbox with customer sending disabled"
+                "Requires the unmodified managed PostLineOs sandbox with customer sending disabled"
             )
     except OSError:
         raise PilotError(
-            "Run the managed SendPower sandbox installer before the mail pilot"
+            "Run the managed PostLineOs sandbox installer before the mail pilot"
         ) from None
     for unit in _DEFAULT_UNITS:
         status = _command("/usr/bin/systemctl", "is-enabled", unit, check=False)
@@ -377,9 +419,10 @@ def _sandbox(config: PilotConfig) -> None:
         raise PilotError(
             "The default Postfix instance is running; no pilot changes were made"
         )
-    support = _command("/usr/sbin/postconf", "-d", "-h", "smtp_bind_address_enforce")
-    if support.stdout.strip() not in (b"yes", b"no"):
-        raise PilotError("Installed Postfix cannot enforce the outbound IPv4 address")
+    if not config.manual_receipt:
+        support = _command("/usr/sbin/postconf", "-d", "-h", "smtp_bind_address_enforce")
+        if support.stdout.strip() not in (b"yes", b"no"):
+            raise PilotError("Installed Postfix cannot enforce the outbound IPv4 address")
 
 
 def _message(config: PilotConfig, message_id: str) -> EmailMessage:
@@ -388,7 +431,7 @@ def _message(config: PilotConfig, message_id: str) -> EmailMessage:
     message["To"] = Address(addr_spec=config.recipient)
     message["Date"] = formatdate(usegmt=True)
     message["Message-ID"] = message_id
-    message["Subject"] = "SendPower setup: delivery verification"
+    message["Subject"] = "PostLineOs setup: delivery verification"
     message.set_content(
         "One setup message to verify this VPS and its sender authentication.",
         cte="quoted-printable",
@@ -426,9 +469,9 @@ mynetworks = 127.0.0.1/32
 smtpd_relay_restrictions = reject
 multi_instance_directories =
 transport_maps = regexp:{transport}
-local_transport = discard:SendPower pilot does not deliver locally
-relay_transport = discard:SendPower pilot does not relay
-default_transport = discard:SendPower pilot permits only the controlled inbox
+local_transport = discard:PostLineOs pilot does not deliver locally
+relay_transport = discard:PostLineOs pilot does not relay
+default_transport = discard:PostLineOs pilot permits only the controlled inbox
 smtp_bind_address = {config.source_ip}
 smtp_bind_address_enforce = yes
 smtp_helo_name = {config.ehlo}
@@ -522,11 +565,16 @@ def _readiness(config: PilotConfig, engine: DirectSMTP, message: EmailMessage) -
     deadline = monotonic() + config.dns_wait_seconds
     while True:
         try:
-            verify_mx(
-                sender_domain=config.domain,
-                inbound_mx=config.inbound_mx,
-                source_ip=config.source_ip,
-            )
+            if config.inbound_mx:
+                verify_mx(
+                    sender_domain=config.domain,
+                    inbound_mx=config.inbound_mx,
+                    source_ip=config.source_ip,
+                )
+            else:
+                verify_send_only_domain(
+                    sender_domain=config.domain, source_ip=config.source_ip
+                )
             return engine.signed_message(
                 message, sender=config.sender, recipient=config.recipient
             )
@@ -548,7 +596,76 @@ def _identity(config: PilotConfig) -> str:
         config.mailbox,
         config.authserv_id,
     )
+    if config.manual_receipt:
+        identity = ("manual", *identity[:4], config.inbound_mx)
     return hashlib.sha256(json.dumps(identity).encode("ascii")).hexdigest()
+
+
+def _manual_status(
+    config: PilotConfig,
+    message_id: str,
+    outcome: object,
+    smtp_code: object = None,
+    reason: str = "",
+) -> None:
+    if outcome == "accepted":
+        print(
+            f"Receiving SMTP server accepted {message_id} for {config.recipient}. "
+            "Inbox delivery is unverified; ask the tester to check Inbox and Spam. No message will be retried.",
+            flush=True,
+        )
+    elif outcome == "not_accepted":
+        status = "SMTP did not accept"
+        code = ""
+        if type(smtp_code) is int and 200 <= smtp_code <= 599:
+            code = f" (SMTP {smtp_code})"
+            if 400 <= smtp_code <= 499:
+                status = "SMTP temporarily refused"
+        detail = f": {reason}" if reason else ""
+        raise PilotError(f"{status} {message_id}{code}{detail}; nothing will be retried")
+    elif outcome == "unknown":
+        raise _unknown_acceptance(message_id)
+    else:
+        raise PilotError(
+            "The pilot attempt has an invalid SMTP outcome; nothing will be retried"
+        )
+
+
+def _unknown_acceptance(message_id: str) -> PilotError:
+    return PilotError(
+        f"SMTP acceptance of {message_id} is unknown; check Inbox and Spam. Nothing will be retried"
+    )
+
+
+def _submit_manual_pilot(
+    config: PilotConfig,
+    engine: DirectSMTP,
+    marker: Path,
+    identity: str,
+    message: EmailMessage,
+    message_id: str,
+) -> None:
+    state: dict[str, str | int] = {
+        "identity": identity,
+        "message_id": message_id,
+        "smtp_outcome": "unknown",
+    }
+    _write_once(marker, json.dumps(state).encode("ascii"))
+    print(f"Attempting one SMTP submission ({message_id}).", flush=True)
+    reason = ""
+    try:
+        engine.send(message, sender=config.sender, recipient=config.recipient)
+    except (DeliveryBlocked, DeliveryRejected) as error:
+        state["smtp_outcome"] = "not_accepted"
+        if isinstance(error, DeliveryRejected) and error.smtp_code is not None:
+            state["smtp_code"] = error.smtp_code
+        reason = str(error)
+    except OSError:
+        raise _unknown_acceptance(message_id) from None
+    else:
+        state["smtp_outcome"] = "accepted"
+    _replace_private(marker, json.dumps(state).encode("ascii"))
+    _manual_status(config, message_id, state["smtp_outcome"], state.get("smtp_code"), reason)
 
 
 def _receipt(config: PilotConfig, message_id: str) -> None:
@@ -587,10 +704,15 @@ def run_pilot(config: PilotConfig) -> None:
                 )
             ):
                 raise ValueError
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError, RecursionError):
             raise PilotError(
                 "A prior attempt exists but does not match this inbox configuration; nothing was re-sent"
             ) from None
+        if config.manual_receipt:
+            _manual_status(
+                config, message_id, old.get("smtp_outcome"), old.get("smtp_code")
+            )
+            return
         print(
             "Checking the existing attempt only; no new message will be sent.",
             flush=True,
@@ -610,6 +732,14 @@ def run_pilot(config: PilotConfig) -> None:
         _install_identity(config, key_path, verified_digest)
         return
 
+    if not config.manual_receipt:
+        print("Checking read-only access to the controlled inbox.", flush=True)
+        check_mailbox(
+            host=config.imap_host,
+            user=config.imap_user,
+            password=config.imap_password,
+            mailbox=config.mailbox,
+        )
     engine = DirectSMTP(
         config.ehlo,
         config.source_ip,
@@ -617,18 +747,28 @@ def run_pilot(config: PilotConfig) -> None:
         config.selector,
         key_path,
         (config.recipient,),
-        "postfix",
+        "direct" if config.manual_receipt else "postfix",
     )
-    print(
-        "Testing outbound TCP 25 from the configured IPv4 to the controlled inbox MX.",
-        flush=True,
-    )
-    try:
-        engine.probe_recipient(config.recipient, tcp_only=True)
-    except OSError:
-        raise PilotError(
-            "TCP 25 preflight failed; verify the static IPv4 is assigned locally and the VPS provider permits outbound SMTP"
-        ) from None
+    if config.manual_receipt:
+        print("Checking verified SMTP STARTTLS before configuring sender DNS.", flush=True)
+        try:
+            engine.probe_recipient(config.recipient)
+        except (DeliveryBlocked, DeliveryRejected) as error:
+            raise PilotError(f"SMTP STARTTLS preflight failed: {error}") from None
+        except OSError:
+            raise PilotError("SMTP STARTTLS preflight failed; check the VPS mail route") from None
+    else:
+        print(
+            "Testing outbound TCP 25 from the configured IPv4 to the controlled inbox MX.",
+            flush=True,
+        )
+        try:
+            engine.probe_recipient(config.recipient, tcp_only=True)
+        except (OSError, DeliveryRejected):
+            raise PilotError(
+                "TCP 25 preflight failed; verify the static IPv4 is assigned locally, "
+                "the destination MX resolves, and the VPS provider permits outbound SMTP"
+            ) from None
     print(
         "Preparing dedicated Cloudflare DNS and checking the provider PTR.", flush=True
     )
@@ -644,7 +784,7 @@ def run_pilot(config: PilotConfig) -> None:
         source_ip=config.source_ip,
         selector=config.selector,
         dkim_txt=dkim_txt,
-        inbound_mx=config.inbound_mx,
+        inbound_mx=config.inbound_mx or None,
     )
     ensure_ptr(
         source_ip=config.source_ip,
@@ -653,11 +793,16 @@ def run_pilot(config: PilotConfig) -> None:
         hetzner_token=config.hetzner_token,
     )
     message_id = make_msgid(domain=config.domain)
+    message = _message(config, message_id)
+    mx_label = "MX, " if config.inbound_mx else ""
     print(
-        "Waiting for MX, forward/reverse DNS, SPF, DKIM and DMARC to validate.",
+        f"Waiting for {mx_label}forward/reverse DNS, SPF, DKIM and DMARC to validate.",
         flush=True,
     )
-    payload = _readiness(config, engine, _message(config, message_id))
+    payload = _readiness(config, engine, message)
+    if config.manual_receipt:
+        _submit_manual_pilot(config, engine, marker, identity, message, message_id)
+        return
     mx, target = engine.probe_recipient(config.recipient)
     with _mta(config, mx, target) as directory:
         _write_once(
@@ -692,17 +837,179 @@ def run_pilot(config: PilotConfig) -> None:
     _install_identity(config, key_path, key_digest)
 
 
+def _read_report_file(path: Path, limit: int) -> str:
+    if not path.is_file():
+        raise ValueError("Transport report inputs must be regular files")
+    with path.open("rb") as source:
+        data = source.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f"Transport report input exceeds {limit // (1024 * 1024)} MiB")
+    return data.decode("utf-8-sig")
+
+
+def _transport_report(
+    contacts: Path, probes: Path, *, source_ip: str, ehlo: str
+) -> dict[str, object]:
+    source_ip = str(IPv4Address(source_ip))
+    ehlo = normalize_domain(ehlo)
+    now = int(time())
+    observations: dict[str, tuple[int, str, str | None, str | None]] = {}
+    for line in _read_report_file(probes, 4 * 1024 * 1024).splitlines():
+        if not line.strip():
+            continue
+        entry = json.loads(line, object_pairs_hook=_unique_object)
+        if not isinstance(entry, dict):
+            raise ValueError("Expected one --check-smtp JSON object per line")
+        if entry.get("source_ip") != source_ip or entry.get("ehlo") != ehlo:
+            continue
+        checked_at = entry.get("checked_at")
+        if type(checked_at) is not int or not now - 86400 <= checked_at <= now:
+            continue
+        domain, stage = entry.get("domain"), entry.get("stage")
+        if not isinstance(domain, str) or not isinstance(stage, str) or not re.fullmatch(
+            r"[a-z_]{1,40}", stage
+        ):
+            raise ValueError("Invalid domain or stage in --check-smtp result")
+        domain = normalize_domain(domain)
+        mx, target = entry.get("mx"), entry.get("target")
+        if (
+            (mx is not None and not isinstance(mx, str))
+            or (target is not None and not isinstance(target, str))
+            or (stage == "verified" and (mx is None or target is None))
+        ):
+            raise ValueError("Invalid MX route in --check-smtp result")
+        if domain not in observations or checked_at >= observations[domain][0]:
+            observations[domain] = (
+                checked_at,
+                stage,
+                normalize_domain(mx) if mx is not None else None,
+                str(IPv4Address(target)) if target is not None else None,
+            )
+
+    reader = csv.reader(
+        StringIO(_read_report_file(contacts, 32 * 1024 * 1024), newline=""), strict=True
+    )
+    headers = next(reader, [])
+    columns = [index for index, name in enumerate(headers) if name.strip().lower() == "email"]
+    if len(columns) != 1:
+        raise ValueError("Contacts CSV must have exactly one email column")
+    counts: dict[str, int] = {}
+    invalid_rows = 0
+    for index, row in enumerate(reader, start=1):
+        if index > 100_000:
+            raise ValueError("Contacts CSV exceeds 100,000 rows")
+        if len(row) != len(headers):
+            invalid_rows += 1
+            continue
+        try:
+            domain = normalize_mailbox(row[columns[0]].strip()).rsplit("@", 1)[1]
+        except ValueError:
+            invalid_rows += 1
+            continue
+        counts[domain] = counts.get(domain, 0) + 1
+
+    groups: dict[str, list[dict[str, object]]] = {
+        "tls_verified": [],
+        "not_verified": [],
+        "not_checked": [],
+    }
+    for domain, rows in sorted(counts.items(), key=lambda item: (-item[1], item[0])):
+        checked_at, stage, mx, target = observations.get(domain, (None, None, None, None))
+        if stage is None:
+            status = "not_checked"
+        else:
+            status = "tls_verified" if stage == "verified" else "not_verified"
+        groups[status].append({
+            "domain": domain,
+            "rows": rows,
+            "status": status,
+            "stage": stage,
+            "checked_at": checked_at,
+            "mx": mx,
+            "target": target,
+        })
+    return {
+        "source_ip": source_ip,
+        "ehlo": ehlo,
+        "invalid_rows": invalid_rows,
+        "domains": [entry for group in groups.values() for entry in group],
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Run a single SendPower mail-readiness test on a managed VPS"
+        description="Configure sender DNS and attempt one PostLineOs test message on a managed VPS",
+        epilog="Without IMAP fields the tester checks receipt manually. "
+        "For a send-only test, omit inbound_mx; this does not configure replies.",
     )
     parser.add_argument("config", nargs="?", type=Path)
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--example",
         action="store_true",
-        help="Print the pilot JSON shape without contacting providers",
+        help="Print the manual pilot JSON shape without contacting providers",
     )
+    mode.add_argument(
+        "--check-smtp",
+        metavar="DOMAIN",
+        help="Probe the pilot's selected IPv4 MX route and verify STARTTLS without sending",
+    )
+    mode.add_argument(
+        "--report-transport",
+        type=Path,
+        metavar="CONTACTS_CSV",
+        help="Group up to 100,000 contact rows by domain using saved TLS probe results, offline",
+    )
+    parser.add_argument(
+        "--probe-results",
+        type=Path,
+        metavar="JSONL",
+        help="Saved --check-smtp output for --report-transport",
+    )
+    parser.add_argument("--source-ip", metavar="IPV4", help="Source IPv4 for the probe or report")
+    parser.add_argument("--ehlo", metavar="HOSTNAME", help="SMTP hostname for the probe or report")
     args = parser.parse_args()
+    if args.report_transport is not None:
+        if (
+            args.config is not None
+            or not args.source_ip
+            or not args.ehlo
+            or args.probe_results is None
+        ):
+            parser.error(
+                "--report-transport requires --probe-results, --source-ip, and --ehlo, "
+                "not a pilot JSON file"
+            )
+        try:
+            report = _transport_report(
+                args.report_transport,
+                args.probe_results,
+                source_ip=args.source_ip,
+                ehlo=args.ehlo,
+            )
+        except (ValueError, csv.Error, RecursionError) as error:
+            parser.error(str(error))
+        except OSError:
+            parser.error("Could not read the contacts CSV or the saved probe results")
+        print(json.dumps(report, sort_keys=True))
+        return 0
+    if args.probe_results is not None:
+        parser.error("--probe-results is only for --report-transport")
+    if args.check_smtp is not None:
+        if args.config is not None or not args.source_ip or not args.ehlo:
+            parser.error("--check-smtp requires --source-ip and --ehlo, not a pilot JSON file")
+        try:
+            result = probe_smtp(args.check_smtp, source_ip=args.source_ip, ehlo=args.ehlo)
+        except ValueError as error:
+            parser.error(str(error))
+        print(json.dumps(asdict(result) | {
+            "source_ip": args.source_ip,
+            "ehlo": args.ehlo.lower().removesuffix("."),
+            "checked_at": int(time()),
+        }, sort_keys=True))
+        return 0 if result.stage == "verified" else 1
+    if args.source_ip is not None or args.ehlo is not None:
+        parser.error("--source-ip and --ehlo are only for --check-smtp or --report-transport")
     if args.example and args.config is None:
         print(json.dumps(_EXAMPLE, indent=2))
         return 0
@@ -733,19 +1040,22 @@ def main() -> int:
         DeliveryRejected,
     ) as error:
         print(
-            f"SendPower: {error}. Customer sending remains disabled in the managed sandbox.",
+            f"PostLineOs: {error}. Customer sending remains disabled in the managed sandbox.",
             file=sys.stderr,
         )
         return 1
     except (OSError, KeyboardInterrupt):
         print(
-            "SendPower: pilot interrupted or local I/O failed; no automatic re-send. Check the host journal.",
+            "PostLineOs: pilot interrupted or local I/O failed; no automatic re-send. Check the host journal.",
             file=sys.stderr,
         )
         return 1
-    print(
-        "Controlled inbox confirmed SPF, DKIM and DMARC alignment. Customer sending remains disabled."
-    )
+    if config.manual_receipt:
+        print("No sender identity was installed. Customer sending remains disabled.")
+    else:
+        print(
+            "Controlled inbox confirmed SPF, DKIM and DMARC alignment. Customer sending remains disabled."
+        )
     return 0
 
 

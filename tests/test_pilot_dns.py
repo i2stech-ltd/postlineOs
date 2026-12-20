@@ -239,7 +239,7 @@ class ProvisionDNSTest(MockNetworkCase):
         self.existing.setdefault(name, []).append(record)
         return {"success": True, "result": record}
 
-    def provision(self, **overrides: str) -> None:
+    def provision(self, *, no_mx: bool = False, **overrides: str) -> None:
         inputs = {
             "zone_id": _ZONE,
             "cf_token": _CF_TOKEN,
@@ -248,7 +248,7 @@ class ProvisionDNSTest(MockNetworkCase):
             "source_ip": _SOURCE,
             "selector": "p1",
             "dkim_txt": self.dkim_text,
-            "inbound_mx": _INBOUND,
+            "inbound_mx": None if no_mx else _INBOUND,
         }
         provision_dns(**(inputs | overrides))
 
@@ -313,6 +313,24 @@ class ProvisionDNSTest(MockNetworkCase):
         self.provision()
         self.assertEqual(self.writes, [])
         self.opener_factory.assert_not_called()
+
+    def test_send_only_plan_omits_mx_and_rejects_conflicts_without_writes(self) -> None:
+        self.add_record(_DOMAIN, "MX", _INBOUND, priority=10)
+        with self.assertRaisesRegex(PilotDNSError, "Conflicting DNS record"):
+            self.provision(no_mx=True)
+        self.assertEqual(self.writes, [])
+
+        del self.existing[_DOMAIN]
+        self.provision(no_mx=True)
+        self.assertEqual(len(self.writes), 5)
+        address_records = {
+            record["name"]: record["content"]
+            for record in self.writes
+            if record["type"] == "A" and record["proxied"] is False
+        }
+        self.assertEqual(address_records, {_DOMAIN: _SOURCE, _EHLO: _SOURCE})
+        self.assertEqual({record["type"] for record in self.writes}, {"A", "TXT"})
+        self.resolver.resolve.assert_not_called()
 
     def test_matches_alternate_txt_chunking_and_preserves_unrelated_strings(
         self,
@@ -536,6 +554,19 @@ class VerifyMXTest(MockNetworkCase):
         )
         self.cf.assert_not_called()
         self.opener_factory.assert_not_called()
+
+    def test_send_only_domain_requires_one_matching_public_a_record(self) -> None:
+        def verify() -> None:
+            pilot_dns.verify_send_only_domain(sender_domain=_DOMAIN, source_ip=_SOURCE)
+
+        self.answer(_DOMAIN, "A", _SOURCE)
+        verify()
+        for addresses in ((), ("1.1.1.1",), (_SOURCE, "1.1.1.1")):
+            with self.subTest(addresses=addresses), self.assertRaisesRegex(
+                PilotDNSError, "must point to the sending IPv4"
+            ):
+                self.answer(_DOMAIN, "A", *addresses)
+                verify()
 
     def test_rejects_missing_null_or_additional_mx(self) -> None:
         for records in ((), ("0 .",), (f"10 {_INBOUND}.", "20 backup.example.net.")):

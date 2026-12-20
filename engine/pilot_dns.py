@@ -26,7 +26,13 @@ from dns.rdtypes.IN.AAAA import AAAA
 from .cloudflare_client import CFError, CloudflareAuth, cf_request
 from .direct_smtp import _LABEL, _hostname, _key_tags, _public_ip
 
-__all__ = ["PilotDNSError", "ensure_ptr", "provision_dns", "verify_mx"]
+__all__ = [
+    "PilotDNSError",
+    "ensure_ptr",
+    "provision_dns",
+    "verify_mx",
+    "verify_send_only_domain",
+]
 
 _ZONE_ID = re.compile(r"[0-9a-fA-F]{32}")
 _TOKEN = re.compile(r"[!-~]{1,512}")
@@ -264,16 +270,17 @@ def _create(path: str, auth: CloudflareAuth, wanted: _Record) -> None:
 
 
 def _route_inputs(
-    sender_domain: str, inbound_mx: str, source_ip: str
-) -> tuple[str, str, IPv4Address]:
+    sender_domain: str, inbound_mx: str | None, source_ip: str
+) -> tuple[str, str | None, IPv4Address]:
     try:
-        domain, mx = _hostname(sender_domain), _hostname(inbound_mx)
+        domain = _hostname(sender_domain)
+        mx = _hostname(inbound_mx) if inbound_mx is not None else None
         source = _public_ip(source_ip)
     except (TypeError, ValueError):
         raise PilotDNSError(
             "Enter valid sender and inbound MX hostnames and a public source IPv4 address"
         ) from None
-    if mx == domain or mx.endswith("." + domain):
+    if mx is not None and (mx == domain or mx.endswith("." + domain)):
         raise PilotDNSError(
             "The inbound MX must be outside the dedicated sending domain"
         )
@@ -349,6 +356,8 @@ def _verify_mx_host(
 
 def verify_mx(*, sender_domain: str, inbound_mx: str, source_ip: str) -> None:
     domain, mx, source = _route_inputs(sender_domain, inbound_mx, source_ip)
+    if mx is None:
+        raise PilotDNSError("An inbound MX is required to verify the reply route")
     resolver = _resolver()
     records = _lookup(resolver, domain, "MX")
     target = dns.name.from_text(mx + ".")
@@ -361,6 +370,17 @@ def verify_mx(*, sender_domain: str, inbound_mx: str, source_ip: str) -> None:
     _verify_mx_host(resolver, mx, source)
 
 
+def verify_send_only_domain(*, sender_domain: str, source_ip: str) -> None:
+    domain, _, source = _route_inputs(sender_domain, None, source_ip)
+    records = _lookup(_resolver(), domain, "A")
+    if (
+        len(records) != 1
+        or not isinstance(records[0], A)
+        or records[0].address != str(source)
+    ):
+        raise PilotDNSError("The send-only domain's A record must point to the sending IPv4")
+
+
 def provision_dns(
     *,
     zone_id: str,
@@ -369,7 +389,7 @@ def provision_dns(
     source_ip: str,
     selector: str,
     dkim_txt: str,
-    inbound_mx: str,
+    inbound_mx: str | None,
     cf_token: str = "",
     cf_global_key: str = "",
     cf_email: str = "",
@@ -419,10 +439,14 @@ def provision_dns(
         _Record("TXT", domain, f"v=spf1 ip4:{source} -all", _SPF),
         _Record("TXT", dkim_owner, public_key, _DKIM),
         _Record("TXT", f"_dmarc.{domain}", _DMARC_VALUE, _DMARC),
-        _Record("MX", domain, mx),
     )
+    if mx is not None:
+        records += (_Record("MX", domain, mx),)
+    else:
+        records += (_Record("A", domain, str(source)),)
     missing = _missing(path, auth, records)
-    _verify_mx_host(_resolver(), mx, source)
+    if mx is not None:
+        _verify_mx_host(_resolver(), mx, source)
     for wanted in records:
         if wanted in missing:
             _create(path, auth, wanted)

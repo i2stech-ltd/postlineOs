@@ -1,5 +1,6 @@
 import json
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -8,6 +9,7 @@ from httpx import Response
 
 from saas.app import create_app
 from saas.config import Settings
+from saas.security import create_local_owner
 
 ORIGIN = "https://enterprise.example.test"
 CSRF = {"X-SaaS-Request": "1"}
@@ -31,39 +33,31 @@ class EnterpriseConsoleTests(unittest.TestCase):
             live_monthly_limit=0,
             send_rate_limit=10,
         )
-        self.app = create_app(self.settings)
-        self.owner = self.client()
-        self.other = self.client()
-        self.expect(
-            self.owner.post(
-                "/v1/auth/register",
-                headers=CSRF,
-                json={
-                    "name": "Enterprise workspace",
-                    "email": "owner@enterprise.test",
-                    "password": PASSWORD,
-                },
-            ),
-            201,
+        self.owner = self.local_owner(
+            self.settings, "Enterprise workspace", "owner@enterprise.test"
         )
-        self.expect(
-            self.other.post(
-                "/v1/auth/register",
-                headers=CSRF,
-                json={
-                    "name": "Other workspace",
-                    "email": "other@enterprise.test",
-                    "password": PASSWORD,
-                },
-            ),
-            201,
+        self.other = self.local_owner(
+            replace(self.settings, db_path=Path(directory) / "other-enterprise.sqlite3"),
+            "Other workspace",
+            "other@enterprise.test",
         )
         self.key = self.expect(
             self.owner.post("/v1/keys", headers=CSRF, json={"name": "Console"}), 201
         ).json()
 
-    def client(self) -> TestClient:
-        return self.enterContext(TestClient(self.app, base_url=ORIGIN))
+    def local_owner(self, settings: Settings, name: str, email: str) -> TestClient:
+        app = create_app(settings)
+        create_local_owner(app.state.db, name, email, PASSWORD)
+        client = self.enterContext(TestClient(app, base_url=ORIGIN))
+        self.expect(
+            client.post(
+                "/v1/auth/login",
+                headers=CSRF,
+                json={"email": email, "password": PASSWORD},
+            ),
+            200,
+        )
+        return client
 
     def expect(self, response: Response, status: int) -> Response:
         self.assertEqual(response.status_code, status, response.text)
@@ -87,7 +81,7 @@ class EnterpriseConsoleTests(unittest.TestCase):
         self.assertEqual(health.json()["status"], "ok")
         self.assertEqual(health.json()["version"], "2.1-ai")
         self.assertTrue(health.json()["checks"]["database"])
-        self.assertFalse(health.json()["checks"]["billing"])
+        self.assertNotIn("billing", health.json()["checks"])
         self.assertEqual(health.headers["cache-control"], "no-store")
 
         self.assertEqual(
@@ -158,7 +152,7 @@ class EnterpriseConsoleTests(unittest.TestCase):
             for item in self.expect(self.owner.get("/v1/audit"), 200).json()
         ]
         for action in (
-            "account.registered",
+            "auth.login",
             "key.created",
             "webhook.created",
             "message.submitted",
@@ -168,7 +162,8 @@ class EnterpriseConsoleTests(unittest.TestCase):
             item["action"]
             for item in self.expect(self.other.get("/v1/audit"), 200).json()
         ]
-        self.assertEqual(other_actions, ["account.registered"])
+        self.assertIn("auth.login", other_actions)
+        self.assertTrue({"key.created", "webhook.created", "message.submitted"}.isdisjoint(other_actions))
 
         self.expect(
             self.owner.delete(f"/v1/webhooks/{webhook['id']}", headers=CSRF), 204

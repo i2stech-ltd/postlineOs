@@ -26,16 +26,23 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          python -m pip install -r requirements.txt pytest
 
       - name: Python compile check
-        run: python -m compileall saas engine
+        run: python -m compileall saas engine scripts
 
       - name: JavaScript syntax check
         run: node --check saas/static/dashboard.js
 
       - name: Shell syntax check
-        run: bash -n deploy-postline-os.sh
+        run: |
+          bash -n deploy-postline-os.sh
+          bash -n postline-1click.sh
+          bash -n deploy-saas.sh
+          bash -n tests/test_deploy_saas.sh
+
+      - name: Sandbox installer and packed runtime
+        run: bash tests/test_deploy_saas.sh
 
       - name: Tests
         run: python -m pytest -q

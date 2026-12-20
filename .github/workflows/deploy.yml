@@ -1,24 +1,112 @@
-name: Deploy (VPS, end-to-end)
+name: Deploy PostLineOs to VPS
 
 on:
-  push:
-    branches: ["main"]
   workflow_dispatch:
     inputs:
       environment:
-        description: "GitHub Environment name (holds VPS secrets/vars)"
+        description: GitHub Environment with VPS credentials and dashboard URL
         required: true
-        default: "production"
-      run_postdeploy_healthcheck:
-        description: "Run health check after deploy"
-        required: true
-        default: "true"
+        default: production
+        type: environment
+      mode:
+        description: Install on a clean VPS or upgrade an existing managed instance
+        default: install
         type: choice
-        options: ["true", "false"]
-      run_smoke_send:
-        description: "Attempt post-deploy test send (sandbox default; live only when explicitly configured)"
-        required: true
-        default: "true"
-        type: choice
-        options: ["false", "true"]
-```
+        options: [install, upgrade]
+      publish_dashboard:
+        description: Provision HTTPS for the preconfigured dashboard hostname
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: postline-vps-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    if: github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch
+    uses: ./.github/workflows/ci.yml
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: ${{ inputs.environment }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Install PostLineOs over verified SSH
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER || 'root' }}
+          VPS_PORT: ${{ vars.VPS_PORT || '22' }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+          POSTLINE_PUBLIC_ORIGIN: ${{ vars.POSTLINE_PUBLIC_ORIGIN }}
+          DEPLOY_MODE: ${{ inputs.mode }}
+          PUBLISH_DASHBOARD: ${{ inputs.publish_dashboard }}
+        run: |
+          set -euo pipefail
+          : "${VPS_HOST:?Missing VPS_HOST}" "${VPS_SSH_KEY:?Missing VPS_SSH_KEY}" "${VPS_KNOWN_HOSTS:?Missing VPS_KNOWN_HOSTS}"
+          [[ $VPS_HOST =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ && $VPS_USER =~ ^[a-z_][a-z0-9_-]*$ ]]
+          [[ $VPS_PORT =~ ^[1-9][0-9]{0,4}$ && $VPS_PORT -le 65535 ]]
+          args=()
+          case "$DEPLOY_MODE" in
+            install) ;;
+            upgrade) args+=(--upgrade) ;;
+            *) exit 1 ;;
+          esac
+          if [[ $PUBLISH_DASHBOARD == true ]]; then
+            label='[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
+            host=${POSTLINE_PUBLIC_ORIGIN#https://}
+            if [[ $POSTLINE_PUBLIC_ORIGIN != "https://$host" || ${#host} -gt 253 || ! $host =~ ^($label\.)+$label$ || ! $host =~ [a-z][a-z0-9-]*$ ]]; then
+              echo 'Set POSTLINE_PUBLIC_ORIGIN to https:// followed by the DNS-only dashboard hostname (no port or slash).' >&2
+              exit 1
+            fi
+            getent ahosts "$host" >/dev/null || { echo 'Dashboard DNS must resolve before deployment.' >&2; exit 1; }
+            args+=(--dashboard-host "$host")
+          fi
+          umask 077
+          ssh_dir=$(mktemp -d)
+          trap 'rm -rf -- "$ssh_dir"' EXIT
+          printf '%s\n' "$VPS_SSH_KEY" > "$ssh_dir/key"
+          printf '%s\n' "$VPS_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          unset VPS_SSH_KEY VPS_KNOWN_HOSTS
+          remote=$(cat <<'REMOTE'
+          set -euo pipefail
+          umask 077
+          stage=$(mktemp -d)
+          trap "rm -rf -- \"\$stage\"" EXIT
+          tar -xzf - -C "$stage"
+          bash "$stage/postline-1click.sh" "$@"
+          REMOTE
+          )
+          elevate='sudo -n '
+          [[ $VPS_USER != root ]] || elevate=''
+          git archive --format=tar.gz HEAD -- postline-1click.sh deploy-postline-os.sh deploy-saas.sh requirements.txt saas \
+            engine/{cloudflare_client,direct_smtp,pilot_dns,pilot_receipt,smtp_submission}.py |
+            ssh -F /dev/null -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$ssh_dir/known_hosts" \
+              -o GlobalKnownHostsFile=/dev/null -o IdentitiesOnly=yes -o ConnectTimeout=15 -o ServerAliveInterval=20 -o ServerAliveCountMax=3 \
+              -i "$ssh_dir/key" -p "$VPS_PORT" "$VPS_USER@$VPS_HOST" "${elevate}bash -c '$remote' postline ${args[*]}"
+
+      - name: Verify the dashboard from the internet without sending mail
+        if: inputs.publish_dashboard
+        env:
+          POSTLINE_ORIGIN: ${{ vars.POSTLINE_PUBLIC_ORIGIN }}
+          POST_DEPLOY_SEND: 'false'
+        run: |
+          set -euo pipefail
+          python3 scripts/post_deploy_smoke.py
+          page=$(curl --fail --silent --show-error --max-time 15 "$POSTLINE_ORIGIN/")
+          [[ $page == *'<title>PostLineOs | Control Plane</title>'* ]] || { echo 'PostLineOs dashboard page not found' >&2; exit 1; }
+          for asset in dashboard.css dashboard.js logo.svg; do
+            curl --fail --silent --show-error --max-time 15 --output /dev/null "$POSTLINE_ORIGIN/assets/saas/$asset"
+          done
+          status=$(curl --silent --show-error --max-time 15 --output /dev/null --write-out '%{http_code}' "$POSTLINE_ORIGIN/v1/account")
+          [[ $status == 401 ]] || { echo "Expected dashboard account authentication (401), got $status" >&2; exit 1; }
+          printf 'Dashboard: %s\n' "$POSTLINE_ORIGIN" >> "$GITHUB_STEP_SUMMARY"

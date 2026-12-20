@@ -13,10 +13,14 @@ from time import monotonic
 _RELAY_TIMEOUT = 15
 SMTP_TIMEOUT = 10.0
 _REPLY = re.compile(rb"([2-5][0-9]{2})(?:([ -])([\t\x20-\x7e]*))?")
+POSTFIX_LONG_QUEUE_ID = r"[0-9B-DF-HJ-NP-TV-Zb-df-hj-np-tv-z]{10,20}z[0-9B-DF-HJ-NP-TV-Zb-df-hj-np-tv-y]{1,13}"
+_POSTFIX_QUEUED = re.compile(f"2\\.0\\.0 Ok: queued as ({POSTFIX_LONG_QUEUE_ID})".encode("ascii"))
 
 
 class DeliveryRejected(Exception):
-    pass
+    def __init__(self, message: str, *, smtp_code: int | None = None) -> None:
+        super().__init__(message)
+        self.smtp_code = smtp_code
 
 
 class _SMTPProtocolError(Exception):
@@ -70,15 +74,16 @@ class _SMTPConnection:
         self.send(line + b"\r\n")
         code, lines = self.reply()
         if code != expected:
-            raise DeliveryRejected(failure)
+            raise DeliveryRejected(failure, smtp_code=code)
         return lines
 
     def greet(self, greeting: bytes) -> list[bytes]:
-        if self.reply()[0] != 220:
-            raise DeliveryRejected("SMTP greeting rejected")
+        code, _ = self.reply()
+        if code != 220:
+            raise DeliveryRejected("SMTP greeting rejected", smtp_code=code)
         return self.command(greeting, 250, "SMTP EHLO rejected")
 
-    def transfer(self, sender: str, recipient: str, data: bytes) -> None:
+    def transfer(self, sender: str, recipient: str, data: bytes) -> list[bytes]:
         self.command(
             f"MAIL FROM:<{sender}>".encode("ascii"), 250, "SMTP sender rejected"
         )
@@ -89,11 +94,12 @@ class _SMTPConnection:
         self.sock.settimeout(SMTP_TIMEOUT)
         self.data_started = True
         self.sock.sendall(data)
-        code, _ = self.reply()
+        code, lines = self.reply()
         if code // 100 in (4, 5):
-            raise DeliveryRejected("SMTP message rejected")
+            raise DeliveryRejected("SMTP message rejected", smtp_code=code)
         if code != 250:
             raise _SMTPProtocolError
+        return lines
 
 
 @contextmanager
@@ -115,11 +121,13 @@ def smtp_connection() -> Iterator[_SMTPConnection]:
                 client.sock.close()
 
 
-def submit_postfix(data: bytes, *, ehlo: str, sender: str, recipient: str) -> None:
+def submit_postfix(data: bytes, *, ehlo: str, sender: str, recipient: str) -> str | None:
     with smtp_connection() as client:
         client.sock.connect(("127.0.0.1", 25))
         client.greet(b"EHLO " + ehlo.encode("ascii"))
-        client.transfer(sender, recipient, data)
+        lines = client.transfer(sender, recipient, data)
+    match = _POSTFIX_QUEUED.fullmatch(lines[0]) if len(lines) == 1 else None
+    return match[1].decode("ascii") if match else None
 
 
 def _submit_one(

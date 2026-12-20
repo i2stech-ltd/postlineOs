@@ -1,4 +1,4 @@
-"""Bounded AI assistance for the POSTLINE OS control plane.
+"""Bounded AI assistance for the PostLineOs control plane.
 
 Every generator is deterministic unless an operator explicitly configures an
 OpenAI-compatible HTTP provider. Remote output is treated as untrusted text:
@@ -473,7 +473,7 @@ def _remote_generate(settings: Settings, task: Task, payload: dict[str, Any]) ->
                 {
                     "role": "system",
                     "content": (
-                        "You are POSTLINE OS bounded email workspace assistant. "
+                        "You are PostLineOs bounded email workspace assistant. "
                         "Return only a JSON object. Never claim an email was sent, "
                         "never invent facts, and never provide filter-evasion advice."
                     ),

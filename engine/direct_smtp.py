@@ -4,7 +4,7 @@ import base64
 import logging
 import re
 import ssl
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from email import policy
 from email.errors import MessageError
@@ -35,7 +35,7 @@ from .smtp_submission import (
     submit_postfix,
 )
 
-__all__ = ["DeliveryBlocked", "DeliveryRejected", "DirectSMTP"]
+__all__ = ["DeliveryBlocked", "DeliveryRejected", "DirectSMTP", "probe_smtp"]
 
 _DNS_TIMEOUT = 3.0
 _MAX_KEY_BYTES = 16_384
@@ -254,10 +254,15 @@ def _deliver(
     target: str,
     source: str,
     ehlo: str,
-    sender: str,
-    recipient: str,
-    data: bytes | None = None,
+    *,
+    envelope: tuple[str, str, bytes] | None = None,
+    progress: Callable[[str], None] | None = None,
 ) -> None:
+    def mark(stage: str) -> None:
+        if progress is not None:
+            progress(stage)
+
+    mark("local_tls")
     try:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
@@ -265,19 +270,31 @@ def _deliver(
     except (OSError, ValueError):
         raise DeliveryBlocked("Local TLS trust configuration is unavailable") from None
 
+    mark("socket")
     with smtp_connection() as client:
+        mark("source_bind")
         client.sock.bind((source, 0))
+        mark("tcp_connect")
         client.sock.connect((target, 25))
+        mark("greeting_ehlo")
         greeting = b"EHLO " + ehlo.encode("ascii")
         extensions = client.greet(greeting)
+        mark("starttls_capability")
         if not any(line.upper() == b"STARTTLS" for line in extensions[1:]):
             raise DeliveryRejected("SMTP peer does not offer STARTTLS")
+        mark("starttls_command")
         client.command(b"STARTTLS", 220, "SMTP STARTTLS rejected")
+        mark("tls_handshake")
         client.sock.settimeout(SMTP_TIMEOUT)
-        client.sock = context.wrap_socket(client.sock, server_hostname=mx)
+        try:
+            client.sock = context.wrap_socket(client.sock, server_hostname=mx)
+        except ssl.SSLCertVerificationError:
+            mark("tls_certificate")
+            raise
+        mark("secure_ehlo")
         client.command(greeting, 250, "SMTP secure EHLO rejected")
-        if data is not None:
-            client.transfer(sender, recipient, data)
+        if envelope is not None:
+            client.transfer(*envelope)
 
 
 @dataclass(frozen=True)
@@ -338,21 +355,27 @@ class DirectSMTP:
         except (dns.exception.DNSException, OSError):
             raise DeliveryRejected("DNS resolver is unavailable") from None
 
-    def probe_recipient(
-        self, recipient: str, *, tcp_only: bool = False
+    def _recipient_route(
+        self, resolver: dns.resolver.Resolver, recipient: str
     ) -> tuple[str, str]:
-        sender, recipient = self._envelope(self.sender, recipient)
-        mx, target = _route(self._resolver(), recipient.rsplit("@", 1)[1])
+        mx, target = _route(resolver, recipient.rsplit("@", 1)[1])
         if target == self.source_ip:
             raise DeliveryBlocked(
                 "The controlled inbox MX must not be this sending VPS"
             )
+        return mx, target
+
+    def probe_recipient(
+        self, recipient: str, *, tcp_only: bool = False
+    ) -> tuple[str, str]:
+        _, recipient = self._envelope(self.sender, recipient)
+        mx, target = self._recipient_route(self._resolver(), recipient)
         if tcp_only:
             with smtp_connection() as client:
                 client.sock.bind((self.source_ip, 0))
                 client.sock.connect((target, 25))
         else:
-            _deliver(mx, target, self.source_ip, self.ehlo, sender, recipient)
+            _deliver(mx, target, self.source_ip, self.ehlo)
         return mx, target
 
     def signed_message(
@@ -378,17 +401,17 @@ class DirectSMTP:
             raise DeliveryBlocked("Could not sign the pilot message") from None
         return signature + wire
 
-    def send(self, message: EmailMessage, *, sender: str, recipient: str) -> None:
+    def send(self, message: EmailMessage, *, sender: str, recipient: str) -> str | None:
         sender, recipient = self._envelope(sender, recipient)
         wire = _message_bytes(message, sender, recipient)
         resolver = self._resolver()
         signed = self._sign(wire, resolver)
         payload = re.sub(rb"(?m)^\.", b"..", signed) + b".\r\n"
         if self.delivery_transport == "postfix":
-            submit_postfix(payload, ehlo=self.ehlo, sender=sender, recipient=recipient)
-        else:
-            mx, ip = _route(resolver, recipient.rsplit("@", 1)[1])
-            _deliver(mx, ip, self.source_ip, self.ehlo, sender, recipient, payload)
+            return submit_postfix(payload, ehlo=self.ehlo, sender=sender, recipient=recipient)
+        mx, ip = self._recipient_route(resolver, recipient)
+        _deliver(mx, ip, self.source_ip, self.ehlo, envelope=(sender, recipient, payload))
+        return None
 
     def _sender_key(self, resolver: dns.resolver.Resolver, domain: str) -> bytes:
         ptr_error = DeliveryBlocked("Source PTR must match the configured EHLO")
@@ -425,3 +448,42 @@ class DirectSMTP:
             )
         )
         return _validated_key(self.key_path, records)
+
+
+@dataclass(frozen=True)
+class SMTPProbeResult:
+    domain: str
+    stage: str
+    mx: str | None = None
+    target: str | None = None
+    error: str | None = None
+    smtp_code: int | None = None
+
+
+def probe_smtp(domain: str, *, source_ip: str, ehlo: str) -> SMTPProbeResult:
+    try:
+        domain = _hostname(domain)
+        source_ip = str(_public_ip(source_ip))
+        ehlo = _hostname(ehlo)
+    except ValueError:
+        raise ValueError("Use DNS hostnames and a static public source IPv4") from None
+
+    stage = "dns"
+    mx = target = None
+
+    def mark(value: str) -> None:
+        nonlocal stage
+        stage = value
+
+    try:
+        mx, target = _route(DirectSMTP._resolver(), domain)
+        if target == source_ip:
+            raise DeliveryBlocked("The destination MX must not be this sending VPS")
+        _deliver(mx, target, source_ip, ehlo, progress=mark)
+    except (DeliveryBlocked, DeliveryRejected) as error:
+        detail = str(error)
+        if stage == "tls_certificate":
+            detail = "The peer certificate could not be verified for the selected MX hostname"
+        code = error.smtp_code if isinstance(error, DeliveryRejected) else None
+        return SMTPProbeResult(domain, stage, mx, target, detail, code)
+    return SMTPProbeResult(domain, "verified", mx, target)

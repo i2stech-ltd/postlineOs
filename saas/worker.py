@@ -11,7 +11,7 @@ from time import sleep, time
 from typing import TYPE_CHECKING
 
 from .config import Settings, normalize_mailbox
-from .db import Database, has_verified_domain, is_suppressed, subscription_state
+from .db import Database, has_verified_domain, is_suppressed, record_audit
 
 if TYPE_CHECKING:
     from engine.direct_smtp import DirectSMTP
@@ -41,8 +41,6 @@ def _eligible_message(
         sender != pilot.sender
         or recipient not in pilot.recipients
         or not has_verified_domain(conn, tenant_id, domain)
-        or subscription_state(conn, tenant_id, now) != "active"
-        or is_suppressed(conn, tenant_id, recipient)
     ):
         return None
     subject = row["subject"]
@@ -63,9 +61,9 @@ def _eligible_message(
     return message, recipient
 
 
-def process_once(
+def process_next(
     db: Database, settings: Settings, transport: Transport | None = None
-) -> bool:
+) -> tuple[bool, dict[str, object] | None]:
     with db.transaction() as conn:
         now = int(time())
         recovered = conn.execute(
@@ -78,30 +76,35 @@ def process_once(
                WHERE status = 'queued' ORDER BY created_at, id LIMIT 1"""
         ).fetchone()
         if row is None:
-            return recovered > 0
+            return recovered > 0, None
+        message_id, tenant_id = row["id"], row["tenant_id"]
         pilot = settings.live_pilot
+        suppressed = is_suppressed(conn, tenant_id, row["recipient"])
         delivery = (
-            _eligible_message(conn, pilot, row, now) if pilot is not None else None
+            _eligible_message(conn, pilot, row, now)
+            if pilot is not None and not suppressed else None
         )
         conn.execute(
             "UPDATE messages SET status = ?, updated_at = ? WHERE id = ? AND tenant_id = ?",
-            (
-                "processing" if delivery is not None else "blocked",
-                now,
-                row["id"],
-                row["tenant_id"],
-            ),
+            ("processing" if delivery is not None else "blocked", now, message_id, tenant_id),
         )
 
+    result: dict[str, object] = {"id": message_id, "status": "blocked"}
     if pilot is None or delivery is None:
-        return True
+        if suppressed:
+            result["error"] = "Recipient is suppressed"
+        return True, result
 
     from engine.direct_smtp import DeliveryBlocked, DeliveryRejected
 
     message, recipient = delivery
+    if db.block_suppressed_claim(tenant_id, message_id, recipient, now, int(time())):
+        result["error"] = "Recipient is suppressed"
+        return True, result
+    queue_id = None
     try:
         if transport is None:
-            pilot.send(message, sender=pilot.sender, recipient=recipient)
+            queue_id = pilot.send(message, sender=pilot.sender, recipient=recipient)
         else:
             transport(message)
     except DeliveryBlocked:
@@ -114,12 +117,33 @@ def process_once(
         status = "submitted"
 
     with db.transaction() as conn:
-        conn.execute(
+        finished_at = int(time())
+        if not conn.execute(
             """UPDATE messages SET status = ?, updated_at = ?
                WHERE id = ? AND tenant_id = ? AND status = 'processing' AND updated_at = ?""",
-            (status, int(time()), row["id"], row["tenant_id"], now),
+            (status, finished_at, message_id, tenant_id, now),
+        ).rowcount:
+            return True, None
+        if status == "submitted" and transport is None and pilot.delivery_transport == "postfix":
+            conn.execute(
+                """INSERT INTO postfix_deliveries (message_id, queue_id, status, claimed_at)
+                   VALUES (?, ?, 'queued_local', ?)""",
+                (message_id, queue_id, now),
+            )
+            result["delivery_status"] = "queued_local"
+        record_audit(
+            conn, tenant_id, "system", f"message.{status}", "message", message_id,
+            {"transport": pilot.delivery_transport}, finished_at,
         )
-    return True
+    result["status"] = status
+    return True, result
+
+
+def process_once(
+    db: Database, settings: Settings, transport: Transport | None = None
+) -> bool:
+    progressed, _ = process_next(db, settings, transport)
+    return progressed
 
 
 def main() -> int:

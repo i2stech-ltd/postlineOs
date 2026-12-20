@@ -13,7 +13,8 @@
 'use strict';
 
 let session = new AbortController();
-let currentTenantId = null; // Multi-tenant isolation
+let retryWait;
+let liveAvailable = false;
 
 const $ = (id) => document.getElementById(id);
 const submitValue = (form, name) => form.elements.namedItem(name).value;
@@ -21,12 +22,29 @@ const isText = (value) => typeof value === 'string';
 const isId = (value) => (isText(value) && value.length > 0) || Number.isFinite(value);
 const number = new Intl.NumberFormat();
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+const analyticsCounters = [...document.querySelectorAll('#analytics-metrics [data-analytics-count]')];
 
 function formatTime(value) {
   if (value === null || value === undefined || value === '') return '';
   const ms = typeof value === 'number' ? (value > 1e12 ? value : value * 1000) : Date.parse(String(value));
   if (!Number.isFinite(ms)) return String(value);
   return dateTime.format(new Date(ms));
+}
+
+function messageStatusLabel(status, deliveryStatus) {
+  switch (deliveryStatus) {
+    case 'queued_local': return 'Queued locally (Postfix)';
+    case 'deferred': return 'Deferred (Postfix)';
+    case 'accepted_by_mx': return 'SMTP accepted by recipient mail server';
+    case 'bounced': return 'Bounced';
+  }
+  switch (status) {
+    case 'sandboxed': return 'Sandbox — no email sent';
+    case 'queued': return 'Queued for processing';
+    case 'submitted': return 'Submitted — delivery unconfirmed';
+    case 'unknown': return 'Submission outcome unknown';
+    default: return status;
+  }
 }
 
 // =============================================================================
@@ -36,7 +54,6 @@ function formatTime(value) {
 async function request(path, signal, { method = 'GET', body, headers = {}, parse = true } = {}) {
   const requestHeaders = { Accept: 'application/json', ...headers };
   if (method !== 'GET') requestHeaders['X-SaaS-Request'] = '1';
-  if (currentTenantId) requestHeaders['X-Tenant-Id'] = currentTenantId;
   if (body !== undefined) requestHeaders['Content-Type'] = 'application/json';
   const response = await fetch(path, {
     method, signal, headers: requestHeaders, credentials: 'same-origin', mode: 'same-origin',
@@ -124,6 +141,16 @@ function action(text, label, callback) {
 function show(view) {
   const views = ['wait', 'auth', 'console'];
   for (const name of views) $(`${name}-view`).hidden = name !== view;
+  retryWait = undefined;
+  $('wait-retry').hidden = true;
+}
+
+function syncControls() {
+  $('auth-fields').disabled = busy.has('auth');
+  $('sandbox-fields').disabled = busy.has('send');
+  const mode = $('send-mode');
+  mode.querySelector('option[value="live"]').disabled = !liveAvailable;
+  if (!liveAvailable) mode.value = 'sandbox';
 }
 
 // =============================================================================
@@ -151,13 +178,10 @@ function initTheme() {
 // AUTH FLOW - Fully functional with real backend
 // =============================================================================
 
-let authMode = 'login';
-let accountId = null;
 let secretVersion = 0;
-let secretKeyId = null;
+let sendAttempt;
 let domainRecords = [];
-let navigationFrame = 0;
-let anchorScrollPosition;
+const navLinks = [...document.querySelectorAll('.sidebar nav a[href^="#"]')];
 let inspectorReturnFocus = null;
 let commandReturnFocus = null;
 let commandItems = [];
@@ -184,64 +208,27 @@ class ApiError extends Error {
 // MAIN BOOTSTRAP - checks session, shows appropriate view
 // =============================================================================
 
-async function bootstrap(afterAuth = '') {
-  // Show wait view while checking session
+async function bootstrap(afterLogin = false) {
   show('wait');
   notice('wait-status', 'Checking your session...');
 
-  const signal = new AbortController().signal;
+  const signal = session.signal;
   try {
     const account = await request('/v1/account', signal);
-    accountId = account.id;
-
-    // Check if email is verified
-    const isEmailVerified = account.email_verified_at !== null && account.email_verified_at !== undefined;
-
-    // Load selected tenant (multi-tenant isolation)
-    if (currentTenantId) {
-      // Apply tenant context to all future API calls via X-Tenant-Id header
-      // (already handled by the request() function)
-      notice('wait-status', `Loading as tenant: ${currentTenantId.substring(0, 8)}…`);
-    }
-
-    if (isEmailVerified) {
-      // Show console view only if email is verified
-      show('console');
-      selectAnchor(true);
-
-      // Handle billing status query params
-      const billing = new URLSearchParams(location.search).get('billing');
-      if (billing === 'return' || billing === 'cancel') {
-        notice('billing-status', 'Subscription status reflects the latest confirmation from Stripe. Refresh data if it hasn\'t updated yet.');
-      }
-
-      // Load all data sections - REAL API calls
-      const scopes = ['keys', 'domains', 'messages', 'contacts', 'audiences', 'campaigns', 'suppressions', 'webhooks', 'ai', 'aiRuns', 'workflows', 'workflowRuns', 'setup', 'timeline', 'audit', 'stats', 'health'];
-      for (const scope of scopes) {
-        void read(scope);
-      }
-    } else {
-      // Show verification view - email not yet verified
-      show('verify');
-      notice('verify-status', 'Please verify your email address to continue.', 'info');
-      // Pre-fill the email in the form
-      $('verify-email').value = account.email || '';
-      $('verify-email').focus();
-    }
-
+    if (!current(signal)) return;
+    resources.account.draw(account);
+    syncControls();
+    show('console');
+    selectAnchor(true);
+    refreshWorkspace(false);
   } catch (error) {
+    if (!current(signal)) return;
     if (error.status === 401) {
-      // No valid session - show auth view
-      if (afterAuth === 'register') {
-        signedOut('Account created. Sign in to continue.', 'success');
-      } else if (afterAuth === 'login') {
-        signedOut('Sign-in did not start a session. Try again.', 'error');
-      } else {
-        signedOut();
-      }
+      if (afterLogin) signedOut('Sign-in did not start a session. Try again.', 'error');
+      else signedOut();
       return;
     }
-    waitError('Could not load your account. Try again.', () => bootstrap(afterAuth));
+    waitError('Could not load your account. Try again.', () => bootstrap(afterLogin));
   }
 }
 
@@ -250,41 +237,27 @@ async function bootstrap(afterAuth = '') {
 // =============================================================================
 
 function resetSession() {
-  // Abort ongoing requests
-  const oldSession = new AbortController();
-  oldSession.abort();
-
-  // Reset state
-  const busy = new Set(); // Would need to be accessible here - simplified
-  // revisions.clear(); - would need var declaration
-  // loaded.clear();
-  // accountId = null;
-  // retryWait = undefined;
-  // domainRecords = [];
-  // clearSecret();
-  // clearWebhookSecret();
-  // for (const id of [
-  //   'auth-form', 'key-form', 'domain-form', 'dns-form', 'sandbox-form',
-  //   'suppression-form', 'webhook-form',
-  // ]) $(id).reset();
-  // drawCloudflareDomains([]);
-  // $('sandbox-key').value = '';
-  // setAuthMode('login');
-  // for (const id of [
-  //   'account-name', 'account-email', 'sandbox-used', 'sandbox-limit',
-  //   'live-used', 'live-limit', 'live-enabled', 'subscription-status',
-  //   'stat-total', 'stat-sent', 'stat-domains', 'stat-suppressed', 'health-version',
-  // ]) $(id).textContent = '—';
-  // for (const id of ['key-list', 'domain-list', 'history-list', 'suppression-list', 'webhook-list', 'deliveries-list', 'audit-list']) $(id).replaceChildren();
-  // for (const id of ['history-table', 'deliveries-table']) $(id).hidden = true;
-  // for (const id of ['health-database', 'health-billing', 'health-live']) $(id).textContent = '—';
-  // for (const id of ['auth-status', 'account-status', 'billing-status', 'keys-status',
-  //   'key-action-status', 'domains-status', 'domain-action-status',
-  //   'cloudflare-status', 'sandbox-status', 'history-status',
-  //   'suppressions-status', 'suppression-action-status', 'webhooks-status',
-  //   'webhook-action-status', 'deliveries-status', 'health-status', 'audit-status',
-  // ]) notice(id);
-  // syncControls();
+  session.abort();
+  session = new AbortController();
+  busy.clear();
+  revisions.clear();
+  loaded.clear();
+  liveAvailable = false;
+  sendAttempt = undefined;
+  domainRecords = [];
+  for (const form of document.querySelectorAll('#auth-view form, #console-view form')) form.reset();
+  for (const id of [
+    'account-name', 'account-email', 'key-list', 'domain-list', 'history-list', 'contacts-list',
+    'audiences-list', 'campaigns-list', 'suppression-list', 'webhook-list', 'deliveries-list',
+    'audit-list', 'ai-run-list', 'workflow-list', 'workflow-run-list', 'overview-timeline',
+    'timeline-list', 'inspector-body', 'inspector-title', 'setup-bootstrap-result', 'webhook-secret',
+    'toasts',
+  ]) $(id)?.replaceChildren();
+  for (const counter of analyticsCounters) counter.textContent = '—';
+  for (const element of document.querySelectorAll('#console-view .notice')) notice(element.id);
+  clearSecret();
+  for (const id of ['history-table', 'deliveries-table', 'webhook-secret-panel', 'inspector', 'command-palette']) $(id).hidden = true;
+  syncControls();
 }
 
 function signedOut(message = '', tone = '') {
@@ -295,67 +268,27 @@ function signedOut(message = '', tone = '') {
 }
 
 function waitError(message, retry, label = 'Retry') {
-  // Would set retryWait and show wait-retry
+  retryWait = retry;
   notice('wait-status', message, 'error');
   $('wait-retry').textContent = label;
   $('wait-retry').hidden = false;
   $('wait-retry').focus();
 }
 
-function setAuthMode(mode) {
-  authMode = mode;
-  const signup = mode === 'register';
-  const label = signup ? 'Create account' : 'Sign in';
-  $('auth-name-row').hidden = !signup;
-  $('auth-name').required = signup;
-  const password = $('auth-password');
-  password.value = '';
-  password.minLength = signup ? 12 : 1;
-  $('auth-password-hint').hidden = !signup;
-  if (signup) password.setAttribute('aria-describedby', 'auth-password-hint');
-  else password.removeAttribute('aria-describedby');
-  $('auth-title').textContent = label;
-  $('auth-submit').textContent = label;
-  $('auth-description').textContent = signup ? 'Create a workspace to run POSTLINE OS.' : 'Open your POSTLINE OS workspace.';
-  $('auth-prompt').textContent = signup ? 'Already have an account?' : 'New to POSTLINE OS?';
-  $('auth-switch').textContent = signup ? 'Sign in' : 'Create account';
-}
-
-// =============================================================================
-// AUTH FORM SUBMISSION - Register or Login
-// =============================================================================
-
-$('auth-switch').addEventListener('click', () => {
-  // Would check busy.has('auth') - simplified
-  setAuthMode(authMode === 'login' ? 'register' : 'login');
-  notice('auth-status');
-  // Would focus appropriate field
-  if (authMode === 'register') {
-    $('auth-name').focus();
-  } else {
-    $('auth-email').focus();
-  }
-});
-
-// Form submission handler
 onSubmit('auth-form', (form) => {
-  const mode = authMode;
-  const signup = mode === 'register';
   const body = { email: submitValue(form, 'email').trim(), password: $('auth-password').value };
   $('auth-password').value = '';
-  if (signup) body.name = $('auth-name').value.trim();
 
-  void run('auth', 'auth-status', signup ? 'Creating your account…' : 'Signing in…', (status) => {
-    if (status === 401 && !signup) return 'Email or password is incorrect.';
-    if (status === 409 && signup) return 'An account already exists for this email address.';
+  void run('auth', 'auth-status', 'Signing in…', (status) => {
+    if (status === 401) return 'Email or password is incorrect.';
     if (status === 400 || status === 422) return 'Check your account details and try again.';
     if (status === 429) return 'Too many attempts. Wait before trying again.';
-    return signup ? 'Could not create your account. Try again.' : 'Could not sign in. Try again.';
+    return 'Could not sign in. Try again.';
   }, async (signal) => {
-    const pending = request(`/v1/auth/${mode}`, signal, { method: 'POST', body, parse: false });
+    const pending = request('/v1/auth/login', signal, { method: 'POST', body, parse: false });
     body.password = '';
     await pending;
-    if (current(signal)) void bootstrap(mode);
+    if (current(signal)) void bootstrap(true);
   }, false);
 });
 
@@ -364,20 +297,19 @@ onSubmit('auth-form', (form) => {
 // =============================================================================
 
 async function logout() {
-  // Would reset session and show wait
+  resetSession();
   show('wait');
   notice('wait-status', 'Signing out…');
-  const signal = new AbortController().signal;
+  const signal = session.signal;
   try {
     await request('/v1/auth/logout', signal, { method: 'POST', parse: false });
-    if (true) signedOut('Signed out.', 'success'); // current(signal) check simplified
+    if (current(signal)) signedOut('Signed out.', 'success');
   } catch (error) {
+    if (!current(signal)) return;
     if (error.status === 401) return signedOut('Signed out.', 'success');
     waitError('Could not confirm sign-out. Try again before leaving this device.', logout, 'Retry sign-out');
   }
 }
-
-$('logout').addEventListener('click', logout);
 
 // =============================================================================
 // NAVIGATION & QUICK ACTIONS
@@ -392,6 +324,16 @@ function wireQuickActions() {
   }
   const setupBtn = $('open-setup');
   if (setupBtn) setupBtn.addEventListener('click', () => scrollToSection('setup'));
+}
+
+function selectAnchor(focus = false) {
+  if ($('console-view').hidden) return;
+  const active = navLinks.find((link) => link.hash === location.hash) ?? navLinks[0];
+  for (const link of navLinks) {
+    if (link === active) link.setAttribute('aria-current', 'location');
+    else link.removeAttribute('aria-current');
+  }
+  if (focus && active) scrollToSection(active.hash.slice(1));
 }
 
 function scrollToSection(id) {
@@ -425,50 +367,22 @@ function initTheme() {
 // Resource definitions with actual API endpoints and draw functions
 const resources = {
   account: {
-    label: 'account usage and subscription',
+    label: 'account usage',
     status: 'account-status',
     draw: (data) => {
-      const { id, name, email, sandbox, live, subscription_status: subscription } = data ?? {};
-      if (!isId(id) || !isText(name) || !isText(email) || !isText(subscription) || typeof live?.enabled !== 'boolean' ||
+      const { id, name, email, sandbox, live } = data ?? {};
+      if (!isId(id) || !isText(name) || !isText(email) || typeof live?.enabled !== 'boolean' ||
           ![sandbox?.used, sandbox?.limit, live.used, live.limit].every(Number.isFinite)) {
         throw new Error('Invalid account');
       }
-      accountId = id;
       $('account-name').textContent = name;
       $('account-email').textContent = email;
-
-      // Tenant selector
-      const tenantSelector = document.createElement('select');
-      tenantSelector.id = 'tenant-selector';
-      tenantSelector.className = 'tenant-selector';
-      tenantSelector.innerHTML = '<option value="">Current workspace</option>';
-      // We'll populate options when tenants are available
-      if (currentTenantId) {
-        tenantSelector.value = currentTenantId.substring(0, 8);
-        tenantSelector.disabled = true;
-      }
-      $('account-name').appendChild(tenantSelector);
-      $('account-name').dataset.tenant = currentTenantId || '';
-
-      // Tenant selector change handler
-      const tenantSelectEl = $('tenant-selector');
-      if (tenantSelectEl) {
-        tenantSelectEl.addEventListener('change', (e) => {
-          const selectedId = e.target.value;
-          if (selectedId && selectedId !== currentTenantId) {
-            // In a full implementation, this would switch to the selected tenant
-            // For now, we just update the UI feedback
-            notice('tenant-status', `Selected tenant: ${selectedId.substring(0, 8)}…`, 'info');
-          }
-        });
-      }
-
+      liveAvailable = live.enabled;
       $('sandbox-used').textContent = number.format(sandbox.used);
       $('sandbox-limit').textContent = number.format(sandbox.limit);
       $('live-used').textContent = number.format(live.used);
       $('live-limit').textContent = number.format(live.limit);
-      notice('live-enabled', live.enabled ? 'Available' : 'Not available', live.enabled ? 'success' : '');
-      $('subscription-status').textContent = subscription;
+      notice('live-enabled', liveAvailable ? 'Available' : 'Not available', liveAvailable ? 'success' : '');
     }
   },
   keys: {
@@ -521,7 +435,7 @@ const resources = {
     label: 'message history',
     status: 'history-status',
     draw: (items) => {
-      const rows = items.map(({ id, sender, recipient, subject, status, created_at: created }) => {
+      const rows = items.map(({ id, sender, recipient, subject, status, delivery_status: deliveryStatus, created_at: created }) => {
         const date = new Date(created * 1000);
         if (!isId(id) || ![sender, recipient, subject, status].every(isText) ||
             !Number.isFinite(created) || !Number.isFinite(date.getTime())) throw new Error('Invalid message record');
@@ -529,7 +443,7 @@ const resources = {
         const message = node('td', subject);
         message.append(node('small', id));
         const state = node('td');
-        state.append(node('span', status, 'badge'));
+        state.append(node('span', messageStatusLabel(status, deliveryStatus), 'badge'));
         const timestamp = node('td');
         const time = node('time', formatTime(created));
         time.dateTime = date.toISOString();
@@ -665,13 +579,12 @@ const resources = {
     draw: (data) => {
       const checks = data?.checks;
       if (!isText(data?.status) || !isText(data?.version) || !checks ||
-          !['database', 'billing', 'live_sending', 'ai'].every((key) => typeof checks[key] === 'boolean')) {
+          !['database', 'live_sending', 'ai'].every((key) => typeof checks[key] === 'boolean')) {
         throw new Error('Invalid service health');
       }
       $('health-version').textContent = data.version;
       for (const [id, ready, label] of [
         ['health-database', checks.database, 'Database'],
-        ['health-billing', checks.billing, 'Billing'],
         ['health-live', checks.live_sending, 'Live pipeline'],
         ['health-ai', checks.ai, 'AI'],
       ]) {
@@ -680,6 +593,22 @@ const resources = {
         badge.dataset.tone = ready ? 'success' : '';
       }
       notice('health-status', data.status === 'ok' ? 'Core services are reachable.' : 'Some services need attention.', data.status === 'ok' ? 'success' : 'error');
+    }
+  },
+  analytics: {
+    label: 'engagement and feedback',
+    status: 'analytics-status',
+    draw: (data) => {
+      const counts = analyticsCounters.map(({ dataset }) => {
+        const [group, key] = dataset.analyticsCount.split('.');
+        return data?.engagement?.[group]?.[key];
+      });
+      if (data?.window_days !== 7 || !counts.every((count) => Number.isSafeInteger(count) && count >= 0)) {
+        throw new Error('Invalid engagement summary');
+      }
+      analyticsCounters.forEach((counter, index) => {
+        counter.textContent = number.format(counts[index]);
+      });
     }
   },
   contacts: {
@@ -729,12 +658,23 @@ const resources = {
         title.append(node('strong', c.name || 'Campaign'));
         title.append(node('small', `ID: ${c.id} • audience: ${c.audience_id || '-'}`));
         top.append(title);
-        const badge = node('span', c.status || 'draft', 'badge');
-        if (['sent','sandboxed','submitted'].includes(String(c.status))) badge.dataset.tone='success';
-        if (['failed'].includes(String(c.status))) badge.dataset.tone='error';
+        const phase = { sent: 'Batching complete', sending: 'Pending targets' }[c.status] || c.status || 'draft';
+        const badge = node('span', phase, 'badge');
+        if (c.status === 'failed') badge.dataset.tone = 'error';
         top.append(badge);
         li.append(top);
-        li.append(node('small', `Targets ${c.total_targets||0} • Sent ${c.sent_count||0} • Failed ${c.failed_count||0}`));
+        const stats = c.stats || {};
+        const labels = {
+          pending: 'Pending', sandboxed: 'Sandboxed', queued: 'Queued in PostLineOs',
+          processing: 'Processing', queued_local: 'Queued in Postfix', deferred: 'Deferred',
+          accepted_by_mx: 'Accepted by MX', blocked: 'Blocked', bounced: 'Bounced',
+          failed: 'Failed', skipped: 'Skipped', unknown: 'Uncertain',
+        };
+        const totals = [`Targets ${c.total_targets || 0}`];
+        for (const [status, label] of Object.entries(labels)) {
+          if (stats[status]) totals.push(`${label} ${stats[status]}`);
+        }
+        li.append(node('small', totals.join(' • ')));
         list.append(li);
       }
       if (!items || !items.length) notice('campaigns-status', 'No campaigns yet.');
@@ -785,16 +725,21 @@ const resources = {
       const summary = $('setup-summary');
       const missing = $('setup-missing');
       const commands = $('setup-commands');
+      const steps = Array.isArray(data.mission) ? data.mission : [];
+      const blockers = Array.isArray(data.missing) ? data.missing : [];
+      const ready = blockers.length === 0;
+      const readiness = data.readiness_score ?? '-';
+      const nextAction = data.next_action || 'Review setup status.';
       summary.replaceChildren();
       missing.replaceChildren();
       const score = $('setup-score');
-      if (score) score.textContent = String(data.readiness_score ?? '-');
+      if (score) score.textContent = String(readiness);
       const next = $('setup-next-action');
-      if (next) next.textContent = data.next_action || 'Review setup status.';
+      if (next) next.textContent = nextAction;
       const mission = $('setup-mission');
       if (mission) {
         mission.replaceChildren();
-        for (const step of (Array.isArray(data.mission) ? data.mission : [])) {
+        for (const step of steps) {
           const li = node('li', '', `mission-step ${step.ok ? 'is-ok' : 'is-warn'}`);
           const dot = node('span', step.ok ? '✓' : '•', 'mission-dot');
           dot.setAttribute('aria-hidden', 'true');
@@ -808,7 +753,7 @@ const resources = {
       const over = $('overview-readiness');
       if (over) {
         over.replaceChildren();
-        for (const [k,v] of [['Readiness', `${data.readiness_score ?? '-'} / 100 (${data.readiness_label || 'status'})`], ['Next action', data.next_action || 'Review setup'], ['Verified domain', data.verified_domain || 'None yet']]) {
+        for (const [k,v] of [['Readiness', `${readiness} / 100 (${data.readiness_label || 'status'})`], ['Next action', nextAction], ['Verified domain', data.verified_domain || 'None yet']]) {
           const line = node('div', '', 'setup-row');
           line.append(node('span', k, 'setup-k'));
           line.append(node('strong', String(v)));
@@ -816,8 +761,7 @@ const resources = {
         }
       }
       const ov = $('overview-setup-status');
-      const ready = !(data.missing && data.missing.length);
-      if (ov) notice('overview-setup-status', ready ? 'No setup blockers detected. Sandbox is ready; enable Live only after infra checks pass.' : `${data.missing.length} setup item(s) need attention.`, ready ? 'success' : '');
+      if (ov) notice('overview-setup-status', ready ? 'No setup blockers detected. Sandbox is ready; enable Live only after infra checks pass.' : `${blockers.length} setup item(s) need attention.`, ready ? 'success' : '');
       const modeBadge = $('overview-mode-badge');
       if (modeBadge) {
         modeBadge.textContent = data.live_sending ? 'Mode: LIVE (operator-enabled)' : 'Mode: Sandbox-first (Live gated)';
@@ -825,20 +769,16 @@ const resources = {
       }
       const sendReady = $('send-readiness-status');
       if (sendReady) {
-        const blockers = Array.isArray(data.missing) ? data.missing : [];
-        if (data.live_sending && blockers.length === 0) {
+        if (data.live_sending && data.live_pilot_ready && ready) {
           notice('send-readiness-status', 'Live mode is enabled and setup checks look ready. Use a small verified test first.', 'success');
         } else {
           const why = blockers[0] ? ` Next: ${blockers[0]}.` : ' Live sending is still gated by operator config.';
           notice('send-readiness-status', `Live send is gated right now.${why}`, blockers.length ? '' : 'success');
         }
       }
-      // Quick-start integration
       const qs = [
-        ['qs-key', !!data.has_api_key],
         ['qs-domain', !!data.has_verified_domain],
-        ['qs-setup', Number(data.readiness_score || 0) >= 70],
-        ['qs-send', !!data.has_api_key && !!data.has_verified_domain],
+        ['qs-setup', !!data.live_sending && !!data.live_pilot_ready && ready],
       ];
       for (const [id, ok] of qs) {
         const el = $(id);
@@ -848,7 +788,6 @@ const resources = {
         ['Public origin', data.public_origin],
         ['AI provider', data.ai_provider],
         ['AI ready', data.ai_ready ? 'yes' : 'no'],
-        ['API key created', data.has_api_key ? 'yes' : 'no'],
         ['Domain added', data.has_domain ? 'yes' : 'no'],
         ['Domain verified', data.has_verified_domain ? (data.verified_domain || 'yes') : 'no'],
         ['Live sending enabled', data.live_sending ? 'yes' : 'no'],
@@ -895,11 +834,10 @@ const resources = {
         summary.insertAdjacentHTML('afterend', formHtml);
       }
 
-      const items = Array.isArray(data.missing) ? data.missing : [];
-      if (!items.length) {
+      if (ready) {
         const li = node('li'); li.append(node('strong', 'No blocking setup items detected by the control plane.')); missing.append(li);
       } else {
-        for (const item of items) { const li=node('li'); li.append(node('span', String(item))); missing.append(li); }
+        for (const item of blockers) { const li=node('li'); li.append(node('span', String(item))); missing.append(li); }
       }
       const cmds = data.operator_commands || {};
       const lines = [
@@ -970,11 +908,7 @@ const resources = {
 
 async function read(scope) {
   const { label, status, draw, empty, message } = resources[scope];
-  if (!resources[scope]) {
-    console.error(`Unknown scope: ${scope}`);
-    return;
-  }
-  const signal = new AbortController().signal;
+  const signal = session.signal;
   const version = (revisions.get(scope) ?? 0) + 1;
   revisions.set(scope, version);
   const latest = () => current(signal) && revisions.get(scope) === version;
@@ -991,6 +925,8 @@ async function read(scope) {
       case 'contacts': path = '/v1/contacts'; break;
       case 'audiences': path = '/v1/audiences'; break;
       case 'campaigns': path = '/v1/campaigns'; break;
+      case 'health': path = '/v1/health'; break;
+      case 'analytics': path = '/v1/analytics/summary'; break;
       default: path = `/v1/${scope}`;
     }
 
@@ -1010,22 +946,28 @@ async function read(scope) {
   }
 }
 
-// =============================================================================
-// AUTH ENDPOINT HELPERS
-// =============================================================================
-
-function current(signal) {
-  return signal === session.signal && !signal.aborted;
+function refreshWorkspace(includeAccount = true) {
+  if (includeAccount) void read('account');
+  const scopes = ['keys', 'domains', 'messages', 'contacts', 'audiences', 'campaigns', 'suppressions',
+    'webhooks', 'ai', 'aiRuns', 'workflows', 'workflowRuns', 'setup', 'timeline', 'audit', 'stats', 'health', 'analytics'];
+  for (const scope of scopes) void read(scope);
 }
 
 // =============================================================================
 // KEY FORMS - Create, Revoke API keys
 // =============================================================================
 
+function clearSecret() {
+  secretVersion += 1;
+  $('key-secret').textContent = '';
+  $('secret-panel').hidden = true;
+  notice('copy-status');
+}
+
 function revokeKey(keyId) {
   if (!confirm('Are you sure you want to revoke this API key?')) return;
-  void run('keys', 'key-action-status', 'Revocing API key…', () => 'Could not revoke API key.', async (signal) => {
-    await request(`/v1/keys/${encodeURIComponent(keyId)}`, signal, { method: 'DELETE' });
+  void run('keys', 'key-action-status', 'Revoking API key…', () => 'Could not revoke API key.', async (signal) => {
+    await request(`/v1/keys/${encodeURIComponent(keyId)}`, signal, { method: 'DELETE', parse: false });
     if (!current(signal)) return;
     notice('key-action-status', 'API key revoked.', 'success');
     await read('keys');
@@ -1050,53 +992,11 @@ onSubmit('key-form', (form) => {
     if (!isId(result?.id) || !isText(result.secret) || !result.secret) {
       return notice('key-action-status', 'No key secret was returned. Review your account keys before retrying.', 'error');
     }
-    secretKeyId = result.id;
-    let secretShown = false;
-    const secretInput = $('key-secret');
-    const secretDisplay = $('secret-value');
-    if (secretDisplay) {
-      secretDisplay.textContent = result.secret;
-      secretDisplay.style.display = 'block';
-    }
-    const secretPanel = $('secret-panel');
-    if (secretPanel) {
-      secretPanel.hidden = false;
-    }
-    // Add show/hide toggle functionality
-    const toggleBtn = document.createElement('button');
-    toggleBtn.type = 'button';
-    toggleBtn.id = 'toggle-secret';
-    toggleBtn.className = 'text-button';
-    toggleBtn.style.marginLeft = '0.5rem';
-    toggleBtn.style.fontSize = '0.75rem';
-    toggleBtn.style.fontWeight = 'normal';
-    toggleBtn.setAttribute('aria-label', 'Show/hide API secret');
-    toggleBtn.textContent = 'Preview';
-    toggleBtn.addEventListener('click', () => {
-      secretShown = !secretShown;
-      secretInput.style.display = secretShown ? 'none' : 'block';
-      const codeInput = document.getElementById('key-code');
-      if (codeInput) {
-        codeInput.style.display = secretShown ? 'block' : 'none';
-      }
-      toggleBtn.textContent = secretShown ? 'Preview' : 'Hide';
-    });
-    // Insert toggle after the secret panel
-    const panelBottom = secretPanel.nextElementSibling;
-    if (panelBottom && panelBottom.className === 'button-row') {
-      secretPanel.parentNode.insertBefore(toggleBtn, panelBottom.nextSibling);
-    } else {
-      secretPanel.appendChild(toggleBtn);
-    }
-    // Also add a hidden code input for accessibility/screen readers
-    const codeInput = document.createElement('input');
-    codeInput.type = 'text';
-    codeInput.id = 'key-code';
-    codeInput.style.position = 'absolute';
-    codeInput.style.left = '-9999px';
-    codeInput.style.top = '-9999px';
-    codeInput.value = result.secret;
-    document.body.appendChild(codeInput);
+    $('key-secret').textContent = result.secret;
+    const panel = $('secret-panel');
+    panel.hidden = false;
+    panel.focus();
+    notice('key-action-status', 'API key created.', 'success');
   });
 });
 
@@ -1199,15 +1099,19 @@ onSubmit('sandbox-form', (form) => {
 
   void run('send', 'sandbox-status', mode === 'sandbox' ? 'Sending sandbox test…' : 'Sending live test…', (status) => {
     if (status === 403) return 'Live sending is not enabled for this envelope. Configure and enable live sending first.';
-    if (status === 429) return 'Live pilot daily limit reached. Try again tomorrow.';
-    if (status === 409) return 'Recipient is suppressed.';
-    return `Message submission failed with status ${status}.`;
+    if (status === 429) return 'Send limit reached. Check your quota or wait before retrying.';
+    if (status === 409) return 'Message not accepted: the recipient is suppressed or the request conflicts with an earlier submission.';
+    return 'Could not confirm submission. Retry with the same message to reuse its request ID.';
   }, async (signal) => {
-    const pending = request('/v1/messages', signal, { method: 'POST', body });
+    const payload = JSON.stringify(body);
+    if (sendAttempt?.payload !== payload) sendAttempt = { payload, id: crypto.randomUUID() };
+    const headers = { 'Idempotency-Key': sendAttempt.id };
+    await request('/v1/dashboard/messages', signal, { method: 'POST', body, headers });
     if (!current(signal)) return;
-    toast(`${mode === 'sandbox' ? 'Sandbox' : 'Live'} test submitted.`);
-    await Promise.all([read('messages'), read('audit')]);
-  }, false);
+    sendAttempt = undefined;
+    notice('sandbox-status', mode === 'sandbox' ? 'Sandbox test recorded. No email was sent.' : 'Live test queued. Delivery is not confirmed.', 'success');
+    await Promise.all([read('account'), read('messages'), read('audit')]);
+  });
 });
 
 // =============================================================================
@@ -1288,10 +1192,12 @@ onSubmit('campaign-form', (form) => {
 onSubmit('campaign-send-form', (form) => {
   const campaign_id = submitValue(form,'campaign_id').trim();
   const body = { mode: submitValue(form,'mode').trim() || 'sandbox', limit: Number(submitValue(form,'limit') || 100) };
-  void run('campaigns', 'campaign-send-status', 'Sending campaign batch.', (d) => d?.detail || 'Campaign send failed.', async (signal) => {
+  void run('campaigns', 'campaign-send-status', 'Processing campaign batch.', (d) => d?.detail || 'Campaign batch failed.', async (signal) => {
     const r = await request(`/v1/campaigns/${encodeURIComponent(campaign_id)}/send`, signal, { method:'POST', body });
     if (!current(signal)) return;
-    notice('campaign-send-status', `Campaign ${r.mode}: sent ${r.sent}, failed ${r.failed}, skipped ${r.skipped}, remaining ${r.remaining}.`, r.failed ? 'error' : 'success');
+    const admitted = r.mode === 'live' ? `queued ${r.queued}` : `sandboxed ${r.sandboxed}`;
+    const pause = r.paused_reason ? ` ${r.paused_reason}.` : '';
+    notice('campaign-send-status', `Campaign ${r.mode}: ${admitted}, failed ${r.failed}, skipped ${r.skipped}, remaining ${r.remaining}.${pause}`, r.failed || pause ? 'error' : 'success');
     await Promise.all([read('campaigns'), read('messages'), read('timeline'), read('audit')]);
   });
 });
@@ -1300,7 +1206,7 @@ onSubmit('suppression-form', (form) => {
   const email = submitValue(form, 'email').trim();
   if (!isValidEmail(email)) return notice('suppression-action-status', 'Enter a valid email address (e.g., user@domain).', 'error');
   void run('suppressions', 'suppression-action-status', 'Suppressing address…', () => 'Could not suppress address.', async (signal) => {
-    const pending = request('/v1/suppressions', signal, { method: 'POST', body: { email } });
+    await request('/v1/suppressions', signal, { method: 'POST', body: { email } });
     if (!current(signal)) return;
     notice('suppression-action-status', 'Address suppressed.', 'success');
     await read('suppressions');
@@ -1309,46 +1215,12 @@ onSubmit('suppression-form', (form) => {
 
 function removeSuppression(email) {
   if (!confirm(`Are you sure you want to remove suppression for ${email}?`)) return;
-  void run('suppressions', 'suppression-action-status', `Removing suppression for ${email}…`, () => 'Could not remove suppression.', async (signal) => {
-    const pending = request('/v1/suppressions/' + encodeURIComponent(email), signal, { method: 'DELETE' });
+  void run('suppressions', 'suppression-action-status', `Removing suppression for ${email}…`, (status) => status === 409 ? 'Recorded opt-outs, bounces and complaints cannot be removed here.' : 'Could not remove suppression.', async (signal) => {
+    await request('/v1/suppressions/' + encodeURIComponent(email), signal, { method: 'DELETE', parse: false });
     if (!current(signal)) return;
     notice('suppression-action-status', 'Suppression removed.', 'success');
     await read('suppressions');
   });
-}
-
-function handleComplaint(email) {
-  if (!confirm(`This email (${email}) has been reported as spam. Add to suppression list?`)) return;
-  void run('suppressions', 'suppression-action-status', `Suppressing reported spam: ${email}…`, () => 'Could not suppress reported email.', async (signal) => {
-    const pending = request('/v1/complaints', signal, { method: 'POST', body: { complainant_email: '', complainant_domain: '', recipient: email, signal_type: 'postmaster', timestamp: Math.floor(Date.now() / 1000) } });
-    if (!current(signal)) return;
-    notice('suppression-action-status', `Email ${email} suppressed due to spam complaint.`, 'success');
-    await read('suppressions');
-    toast(` ${email} added to suppression list due to spam complaint.`, 'error');
-  });
-}
-
-// =============================================================================
-// EMAIL VERIFICATION HANDLERS
-// =============================================================================
-
-function handleVerifySubmit(form) {
-  const code = $('verify-code').value.trim();
-  if (!code || code.length < 4) return notice('verify-status', 'Enter a 6-digit verification code.', 'error');
-  void run('verify', 'verify-status', 'Verifying email…', () => 'Verification failed.', async (signal) => {
-    const pending = request('/v1/auth/verify-email', signal, { method: 'POST', body: { code } });
-    if (!current(signal)) return;
-    notice('verify-status', 'Email verified. Redirecting to console…', 'success');
-    // Store verification preference and show console
-    setTimeout(() => { show('console'); selectAnchor(true); }, 1500);
-  });
-}
-
-function handleVerifyResend() {
-  // In a full implementation, this would resend the verification code via email
-  notice('verify-status', 'A new verification code has been sent to your email address.', 'info');
-  $('verify-resend').hidden = true;
-  $('verify-cancel').hidden = true;
 }
 
 // =============================================================================
@@ -1660,25 +1532,6 @@ function initTheme() {
   applyTheme(stored === 'dark' || stored === 'light' ? stored : preferred);
 }
 
-function setTenant(tenantId) {
-  currentTenantId = tenantId;
-  // Store selection in localStorage for persistence
-  try { localStorage.setItem('postline-os-tenant', tenantId || ''); } catch { /* storage is optional */ }
-  // Refresh the current view with the new tenant context
-  if (accountId) void read('account');
-  // Show feedback
-  const tenantSelect = $('tenant-select');
-  if (tenantSelect) {
-    tenantSelect.value = tenantId || '';
-    if (tenantId) {
-      notice('tenant-status', `Switched to tenant: ${tenantId.substring(0, 8)}…`, 'success');
-    } else {
-      notice('tenant-status', 'No tenant selected (showing current workspace).', '');
-    }
-  }
-  syncControls();
-}
-
 function toggleTheme() {
   applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
 }
@@ -1815,37 +1668,22 @@ function toast(message, tone = 'success', options = {}) {
 // Initialize theme on load
 initTheme();
 
-// Initialize tenant from localStorage persistence
-let storedTenant = '';
-try { storedTenant = localStorage.getItem('postline-os-tenant') || ''; } catch { /* storage is optional */ }
-if (storedTenant) setTenant(storedTenant);
-
-// Initialize quick actions
 wireQuickActions();
-
-// Initialize theme toggle
+buildCommands();
+window.addEventListener('hashchange', () => selectAnchor(true));
 $('theme-toggle').addEventListener('click', toggleTheme);
-
-// Initialize verification form
-const verifyForm = $('verify-form');
-if (verifyForm) {
-  verifyForm.addEventListener('submit', (e) => {
-    e.preventDefault();
-    handleVerifySubmit(verifyForm);
-  });
-  // Resend code button
-  const verifyResend = $('verify-resend');
-  if (verifyResend) {
-    verifyResend.addEventListener('click', handleVerifyResend);
+$('wait-retry').addEventListener('click', () => retryWait?.());
+$('refresh').addEventListener('click', () => refreshWorkspace());
+$('dismiss-secret').addEventListener('click', clearSecret);
+$('copy-secret').addEventListener('click', async () => {
+  const signal = session.signal;
+  try {
+    await navigator.clipboard.writeText($('key-secret').textContent);
+    if (current(signal) && !$('secret-panel').hidden) notice('copy-status', 'Copied.', 'success');
+  } catch {
+    if (current(signal)) notice('copy-status', 'Could not copy automatically. Select and copy the key manually.', 'error');
   }
-  const verifyCancel = $('verify-cancel');
-  if (verifyCancel) {
-    verifyCancel.addEventListener('click', () => {
-      show('auth');
-      $('auth-title').focus();
-    });
-  }
-}
+});
 
 // Initialize warmup form event listeners
 const warmupPattern = document.getElementById('warmup-pattern');

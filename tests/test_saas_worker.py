@@ -1,3 +1,4 @@
+import json
 import os
 import smtplib
 import sys
@@ -15,9 +16,14 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from engine import direct_smtp
-from saas import worker
+from saas import delivery, worker
 from saas.config import Settings
-from saas.db import Database
+from saas.db import Database, recipient_block_status
+from saas.security import create_local_owner
+
+_QUEUE_ID = "3Pt2mN2VXxznjll"
+_MX = "mx.destination.example[1.1.1.1]:25"
+_MISSING_REPLY = "host mx.destination.example[1.1.1.1] said: 550 5.1.1 no such user (in reply to RCPT TO command)"
 
 
 class WorkerTest(unittest.TestCase):
@@ -25,6 +31,9 @@ class WorkerTest(unittest.TestCase):
         folder = self.enterContext(TemporaryDirectory())
         self.db = Database(Path(folder) / "worker.sqlite3")
         self.db.initialize()
+        self.tenant_id = create_local_owner(
+            self.db, "Worker workspace", "owner@example.test", "test-only-owner-password"
+        )
         self.now = 1_800_000_000
         self.clock = self.enterContext(
             patch.object(worker, "time", return_value=self.now)
@@ -44,30 +53,11 @@ class WorkerTest(unittest.TestCase):
                 "second@destination.example",
             ),
         )
-        with closing(self.db.connect()) as conn, conn:
-            conn.execute("""CREATE TABLE billing_subscriptions (
-                tenant_id TEXT PRIMARY KEY REFERENCES tenants(id),
-                stripe_customer_id TEXT UNIQUE, stripe_subscription_id TEXT UNIQUE,
-                status TEXT NOT NULL, current_period_end INTEGER NOT NULL
-            )""")
-            for tenant in ("a", "b"):
-                conn.execute(
-                    "INSERT INTO tenants (id, name, email) VALUES (?, ?, ?)",
-                    (tenant, tenant, f"{tenant}@example.test"),
-                )
-                conn.execute(
-                    "INSERT INTO sending_domains (tenant_id, domain, token, verified_at) VALUES (?, ?, ?, ?)",
-                    (tenant, "sender.example", "proof-token", self.now - 1),
-                )
-                conn.execute(
-                    "INSERT INTO billing_subscriptions VALUES (?, ?, ?, 'active', ?)",
-                    (
-                        tenant,
-                        f"customer-{tenant}",
-                        f"subscription-{tenant}",
-                        self.now + 20,
-                    ),
-                )
+        with self.db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO sending_domains (tenant_id, domain, token, verified_at) VALUES (?, ?, ?, ?)",
+                (self.tenant_id, "sender.example", "proof-token", self.now - 1),
+            )
 
     def enqueue(
         self,
@@ -82,9 +72,10 @@ class WorkerTest(unittest.TestCase):
         with closing(self.db.connect()) as conn, conn:
             conn.execute(
                 """INSERT INTO messages (id, tenant_id, sender, recipient, subject, text, status, created_at, updated_at)
-                   VALUES (?, 'a', ?, ?, ?, ?, ?, ?, ?)""",
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     identifier,
+                    self.tenant_id,
                     sender,
                     recipient,
                     subject,
@@ -101,6 +92,39 @@ class WorkerTest(unittest.TestCase):
                 "SELECT status, updated_at FROM messages WHERE id = ?", (identifier,)
             ).fetchone()
         return row["status"], row["updated_at"]
+
+    def delivery_state(self, identifier: str) -> tuple[str | None, str] | None:
+        with closing(self.db.connect()) as conn:
+            row = conn.execute(
+                "SELECT queue_id, status FROM postfix_deliveries WHERE message_id = ?",
+                (identifier,),
+            ).fetchone()
+        return (row["queue_id"], row["status"]) if row is not None else None
+
+    def journal_entry(
+        self, *, queue_id: str = _QUEUE_ID, recipient: str = "person@destination.example",
+        relay: str = _MX, status: str = "sent", dsn: str = "2.0.0",
+        reply: str = "250 2.0.0 accepted", offset_us: int = 1, **fields: object,
+    ) -> str:
+        return json.dumps({
+            "_EXE": "/usr/lib/postfix/sbin/smtp",
+            "_TRANSPORT": "syslog",
+            "SYSLOG_IDENTIFIER": "postfix/smtp",
+            "__REALTIME_TIMESTAMP": str(self.now * 1_000_000 + offset_us),
+            "MESSAGE": (
+                f"{queue_id}: to=<{recipient}>, relay={relay}, delay=0.5, "
+                f"delays=0.1/0/0.3/0.1, dsn={dsn}, status={status} ({reply})"
+            ),
+            **fields,
+        })
+
+    def record_queue(self, identifier: str, queue_id: str = _QUEUE_ID) -> None:
+        self.enqueue(identifier, status="submitted")
+        with self.db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO postfix_deliveries VALUES (?, ?, 'queued_local', ?, NULL)",
+                (identifier, queue_id, self.now),
+            )
 
     def test_default_worker_bypasses_sandbox_terminal_and_ineligible_rows(self) -> None:
         statuses = ("sandboxed", "submitted", "failed", "unknown", "blocked")
@@ -159,66 +183,113 @@ class WorkerTest(unittest.TestCase):
                 self.assertEqual(self.state(str(i)), ("blocked", self.now))
         send.assert_not_called()
 
-    def test_only_the_queued_tenants_verified_domain_counts(self) -> None:
+    def test_live_dispatch_requires_the_sender_domain_to_be_verified(self) -> None:
         self.enqueue("unverified")
-        with closing(self.db.connect()) as conn, conn:
+        with self.db.transaction() as conn:
             conn.execute(
-                "UPDATE sending_domains SET verified_at = NULL WHERE tenant_id = 'a'"
+                "UPDATE sending_domains SET verified_at = NULL WHERE tenant_id = ? AND domain = ?",
+                (self.tenant_id, "sender.example"),
+            )
+            conn.execute(
+                "INSERT INTO sending_domains (tenant_id, domain, token, verified_at) VALUES (?, ?, ?, ?)",
+                (self.tenant_id, "other.example", "other-proof-token", self.now - 1),
             )
         send = Mock()
         self.assertTrue(worker.process_once(self.db, self.settings, send))
         send.assert_not_called()
         self.assertEqual(self.state("unverified"), ("blocked", self.now))
 
-    def test_only_the_queued_tenants_active_unexpired_subscription_counts(self) -> None:
+    def test_suppression_is_recipient_scoped_and_case_insensitive(self) -> None:
         send = Mock()
-        for status, period_end in (
-            ("canceled", self.now + 20),
-            ("active", self.now - 1),
-            ("active", self.now),
-            ("active", "not-an-epoch"),
-            (None, self.now + 20),
-        ):
-            with self.subTest(status=status, period_end=period_end):
-                self.enqueue("subscription-check")
-                with closing(self.db.connect()) as conn, conn:
-                    if status is None:
-                        conn.execute(
-                            "DELETE FROM billing_subscriptions WHERE tenant_id = 'a'"
-                        )
-                    else:
-                        conn.execute(
-                            "UPDATE billing_subscriptions SET status = ?, current_period_end = ? WHERE tenant_id = 'a'",
-                            (status, period_end),
-                        )
-                self.assertTrue(worker.process_once(self.db, self.settings, send))
-                self.assertEqual(
-                    self.state("subscription-check"), ("blocked", self.now)
-                )
-                with closing(self.db.connect()) as conn, conn:
-                    conn.execute("DELETE FROM messages WHERE id = 'subscription-check'")
-        send.assert_not_called()
-
-    def test_suppression_is_tenant_scoped_and_case_insensitive(self) -> None:
-        send = Mock()
-        self.enqueue("other-tenant-suppression")
-        with closing(self.db.connect()) as conn, conn:
+        self.enqueue("other-recipient", recipient="second@destination.example")
+        with self.db.transaction() as conn:
             conn.execute(
-                "INSERT INTO suppressions VALUES ('b', 'PERSON@DESTINATION.EXAMPLE')"
+                "INSERT INTO suppressions VALUES (?, ?)",
+                (self.tenant_id, "PERSON@DESTINATION.EXAMPLE"),
             )
         self.assertTrue(worker.process_once(self.db, self.settings, send))
-        self.assertEqual(
-            self.state("other-tenant-suppression"), ("submitted", self.now)
-        )
+        self.assertEqual(self.state("other-recipient"), ("submitted", self.now))
 
-        self.enqueue("own-tenant-suppression")
-        with closing(self.db.connect()) as conn, conn:
-            conn.execute(
-                "INSERT INTO suppressions VALUES ('a', 'PERSON@DESTINATION.EXAMPLE')"
-            )
+        self.enqueue("suppressed-recipient")
         self.assertTrue(worker.process_once(self.db, self.settings, send))
-        self.assertEqual(self.state("own-tenant-suppression"), ("blocked", self.now))
+        self.assertEqual(self.state("suppressed-recipient"), ("blocked", self.now))
         send.assert_called_once()
+
+    def test_worker_rechecks_contact_blocks_recorded_after_enqueue(self) -> None:
+        send = Mock()
+        self.enqueue("other-recipient-contact")
+        with self.db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO contacts (id, tenant_id, email, status, created_at, updated_at) "
+                "VALUES ('other-contact', ?, 'SECOND@DESTINATION.EXAMPLE', 'unsubscribed', 1, 1)",
+                (self.tenant_id,),
+            )
+        self.assertTrue(worker.process_once(self.db, self.settings, send))
+        self.assertEqual(self.state("other-recipient-contact"), ("submitted", self.now))
+        for status in ("unsubscribed", "bounced", "complained"):
+            with self.subTest(status=status):
+                self.enqueue(status)
+                email = f"{status}@unused.example"
+                with self.db.transaction() as conn:
+                    conn.execute(
+                        "INSERT INTO contacts (id, tenant_id, email, status, created_at, updated_at) "
+                        "VALUES (?, ?, 'PERSON@DESTINATION.EXAMPLE', ?, 1, 1)",
+                        (status, self.tenant_id, status),
+                    )
+                    conn.execute("UPDATE contacts SET email = ? WHERE id = ?", (email, status))
+                    conn.execute("DELETE FROM contacts WHERE id = ?", (status,))
+                self.assertTrue(worker.process_once(self.db, self.settings, send))
+                self.assertEqual(self.state(status), ("blocked", self.now))
+                with self.db.transaction() as conn:
+                    conn.execute(
+                        "DELETE FROM recipient_blocks WHERE tenant_id = ? AND email IN (?, ?)",
+                        (self.tenant_id, "person@destination.example", email),
+                    )
+        send.assert_called_once()
+
+    def test_worker_rechecks_if_suppression_is_committed_after_claim(self) -> None:
+        self.enqueue("late-opt-out")
+        send = Mock()
+        guard = self.db.block_suppressed_claim
+
+        def suppress_then_check(*args) -> bool:
+            self.assertEqual(self.state("late-opt-out"), ("processing", self.now))
+            with self.db.transaction() as conn:
+                conn.execute(
+                    "INSERT INTO suppressions VALUES (?, ?)",
+                    (self.tenant_id, "PERSON@DESTINATION.EXAMPLE"),
+                )
+            return guard(*args)
+
+        with patch.object(self.db, "block_suppressed_claim", side_effect=suppress_then_check):
+            self.assertTrue(worker.process_once(self.db, self.settings, send))
+        send.assert_not_called()
+        self.assertEqual(self.state("late-opt-out"), ("blocked", self.now))
+
+    def test_alternate_delivery_submits_eligible_message_without_billing(self) -> None:
+        self.enqueue("delivery-eligible")
+        settings = replace(self.settings, db_path=self.db.path)
+        with patch.object(
+            direct_smtp.DirectSMTP, "send", autospec=True, return_value=None
+        ) as send:
+            result = delivery.process_queued_messages(settings)
+        send.assert_called_once()
+        self.assertEqual(result, [{"id": "delivery-eligible", "status": "submitted"}])
+        self.assertEqual(self.state("delivery-eligible"), ("submitted", self.now))
+
+    def test_alternate_saas_delivery_consumer_never_calls_transport_for_blocked_recipient(self) -> None:
+        self.enqueue("delivery-opt-out")
+        with self.db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO contacts (id, tenant_id, email, status, created_at, updated_at) "
+                "VALUES ('contact', ?, 'PERSON@DESTINATION.EXAMPLE', 'complained', 1, 1)",
+                (self.tenant_id,),
+            )
+        with patch.object(direct_smtp.DirectSMTP, "send", autospec=True) as send:
+            result = delivery.process_queued_messages(replace(self.settings, db_path=self.db.path))
+        send.assert_not_called()
+        self.assertEqual(result, [{"id": "delivery-opt-out", "status": "blocked", "error": "Recipient is suppressed"}])
+        self.assertEqual(self.state("delivery-opt-out"), ("blocked", self.now))
 
     def test_corrupt_or_injected_addresses_and_headers_are_blocked(self) -> None:
         self.enqueue("sender", sender="Display <service@sender.example>")
@@ -343,13 +414,14 @@ class WorkerTest(unittest.TestCase):
 
     def test_postfix_worker_records_queue_acceptance_and_never_retries(self) -> None:
         settings = replace(self.settings, delivery_transport="postfix")
-        for error, expected in (
-            (None, "submitted"),
-            (direct_smtp.DeliveryRejected("private reply"), "failed"),
-            (OSError("private socket information"), "unknown"),
+        for queue_id, error, expected in (
+            (_QUEUE_ID, None, "submitted"),
+            (None, None, "submitted"),
+            (None, direct_smtp.DeliveryRejected("private reply"), "failed"),
+            (None, OSError("private socket information"), "unknown"),
         ):
             with (
-                self.subTest(status=expected),
+                self.subTest(status=expected, queue_id=queue_id),
                 patch.object(direct_smtp.dns.resolver, "Resolver"),
                 patch.object(
                     direct_smtp.DirectSMTP, "_sender_key", return_value=b"mock key"
@@ -359,13 +431,18 @@ class WorkerTest(unittest.TestCase):
                 ),
                 patch.object(direct_smtp, "_deliver") as direct,
                 patch.object(
-                    direct_smtp, "submit_postfix", side_effect=error
+                    direct_smtp, "submit_postfix", return_value=queue_id, side_effect=error
                 ) as postfix,
                 self.assertNoLogs("saas.worker"),
             ):
-                self.enqueue(expected)
+                identifier = f"{expected}-{queue_id}"
+                self.enqueue(identifier)
                 self.assertTrue(worker.process_once(self.db, settings))
-                self.assertEqual(self.state(expected), (expected, self.now))
+                self.assertEqual(self.state(identifier), (expected, self.now))
+                self.assertEqual(
+                    self.delivery_state(identifier),
+                    (queue_id, "queued_local") if expected == "submitted" else None,
+                )
                 self.assertFalse(worker.process_once(self.db, settings))
                 direct.assert_not_called()
                 postfix.assert_called_once()
@@ -377,6 +454,100 @@ class WorkerTest(unittest.TestCase):
                         "recipient": "person@destination.example",
                     },
                 )
+
+    def test_delivery_commands_record_ambiguous_handoff_without_retry(self) -> None:
+        self.enqueue("ambiguous")
+        settings = replace(self.settings, db_path=self.db.path, delivery_transport="postfix")
+        with patch.object(direct_smtp.DirectSMTP, "send", side_effect=OSError("private reply")) as send:
+            self.assertEqual(
+                delivery.process_queued_messages(settings),
+                [{"id": "ambiguous", "status": "unknown"}],
+            )
+            self.assertEqual(delivery.process_queued_messages(settings), [])
+            send.assert_called_once()
+        self.assertIsNone(self.delivery_state("ambiguous"))
+
+    def test_postfix_journal_reconciles_deferral_and_mx_acceptance_once(self) -> None:
+        self.record_queue("message")
+        defer = self.journal_entry(status="deferred", dsn="4.4.1", relay="none", reply="connect timed out")
+        sent = self.journal_entry(offset_us=2)
+        self.assertEqual(delivery.reconcile_postfix_journal(self.db, [defer, defer]), 1)
+        self.assertEqual(self.delivery_state("message"), (_QUEUE_ID, "deferred"))
+        self.assertEqual(delivery.reconcile_postfix_journal(self.db, [sent, defer, sent]), 1)
+        self.assertEqual(self.delivery_state("message"), (_QUEUE_ID, "accepted_by_mx"))
+        self.assertEqual(self.state("message")[0], "submitted")
+        with closing(self.db.connect()) as conn:
+            self.assertIsNone(recipient_block_status(conn, self.tenant_id, "person@destination.example"))
+            audit = conn.execute(
+                "SELECT action FROM audit_logs "
+                "WHERE tenant_id = ? AND resource_type = 'message' AND resource_id = ? ORDER BY action",
+                (self.tenant_id, "message"),
+            ).fetchall()
+            self.assertEqual([row[0] for row in audit], ["postfix.accepted_by_mx", "postfix.deferred"])
+
+    def test_postfix_journal_ignores_untrusted_unmatched_and_stale_results(self) -> None:
+        self.record_queue("message")
+        reports = [
+            "not json", "[]",
+            self.journal_entry(_EXE="/usr/bin/logger"),
+            self.journal_entry(SYSLOG_IDENTIFIER="postfix/local"),
+            self.journal_entry(_TRANSPORT="journal"),
+            self.journal_entry(__REALTIME_TIMESTAMP="not a timestamp"),
+            self.journal_entry(offset_us=-1),
+            self.journal_entry(queue_id="3Pt2mN2VXxznjlm"),
+            self.journal_entry(recipient="second@destination.example"),
+            self.journal_entry(relay="relay.destination.example[1.1.1.1]:587"),
+            self.journal_entry(relay="localhost[127.0.0.1]:25"),
+            self.journal_entry(reply="forwarded"),
+            self.journal_entry(dsn="5.7.1"),
+        ]
+        self.assertEqual(delivery.reconcile_postfix_journal(self.db, reports), 0)
+        self.assertEqual(self.delivery_state("message"), (_QUEUE_ID, "queued_local"))
+        self.record_queue("duplicate")
+        self.assertEqual(delivery.reconcile_postfix_journal(self.db, [self.journal_entry()]), 0)
+        self.assertEqual(self.delivery_state("duplicate"), (_QUEUE_ID, "queued_local"))
+
+    def test_postfix_journal_suppresses_only_the_confirmed_missing_mailbox(self) -> None:
+        self.record_queue("policy")
+        unknown_mailbox_id = "3Pt2mN2VXxznjlm"
+        self.record_queue("unknown-mailbox", unknown_mailbox_id)
+        policy = self.journal_entry(status="bounced", dsn="5.7.1", reply="rejected by policy")
+        missing = self.journal_entry(
+            queue_id=unknown_mailbox_id, status="bounced", dsn="5.1.1", reply=_MISSING_REPLY,
+        )
+        self.assertEqual(delivery.reconcile_postfix_journal(self.db, [policy]), 1)
+        self.assertEqual(self.delivery_state("policy"), (_QUEUE_ID, "bounced"))
+        with closing(self.db.connect()) as conn:
+            self.assertIsNone(
+                recipient_block_status(conn, self.tenant_id, "person@destination.example")
+            )
+        self.assertEqual(delivery.reconcile_postfix_journal(self.db, [missing, missing]), 1)
+        self.assertEqual(self.delivery_state("unknown-mailbox"), (unknown_mailbox_id, "bounced"))
+        with closing(self.db.connect()) as conn:
+            self.assertEqual(
+                recipient_block_status(conn, self.tenant_id, "person@destination.example"),
+                "bounced",
+            )
+            self.assertIsNone(
+                recipient_block_status(conn, self.tenant_id, "second@destination.example")
+            )
+        self.enqueue("suppressed-by-postfix")
+        send = Mock()
+        self.assertTrue(worker.process_once(self.db, self.settings, send))
+        send.assert_not_called()
+        self.assertEqual(self.state("suppressed-by-postfix")[0], "blocked")
+
+    def test_postfix_journal_command_does_not_process_the_send_queue(self) -> None:
+        self.record_queue("postfix-message")
+        with (
+            patch.dict(os.environ, {"SAAS_DB_PATH": str(self.db.path)}, clear=True),
+            patch.object(sys, "stdin", self.enterContext(__import__("io").StringIO(self.journal_entry()))),
+            patch.object(delivery, "process_queued_messages") as send,
+            patch("builtins.print") as print_summary,
+        ):
+            self.assertEqual(delivery.main(["--postfix-journal"]), 0)
+        send.assert_not_called()
+        print_summary.assert_called_once_with('{"reconciled": 1}')
 
     def test_old_relay_settings_cannot_activate_any_transport(self) -> None:
         self.enqueue("old-relay")

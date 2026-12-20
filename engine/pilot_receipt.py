@@ -5,7 +5,7 @@ import re
 import socket
 import ssl
 from collections.abc import Iterator
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from email.headerregistry import AddressHeader, HeaderRegistry
 from time import monotonic, sleep
@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from _typeshed import ReadableBuffer
 
-__all__ = ["PilotReceiptError", "check_receipt", "wait_for_receipt"]
+__all__ = ["PilotReceiptError", "check_mailbox", "check_receipt", "wait_for_receipt"]
 
 _MAX_HEADERS = 32 * 1024
 _MAX_LINE = 8 * 1024
@@ -442,12 +442,7 @@ def _fetched_headers(data: object, uid: bytes) -> bytes:
     raise PilotReceiptError("IMAP did not return one unambiguous pilot header block")
 
 
-def _poll(
-    client: _BoundedIMAP, mailbox: str, expected: _Expected, deadline: float
-) -> None:
-    client.start_command()
-    if client.select(_quoted(mailbox), readonly=True)[0] != "OK":
-        raise PilotReceiptError("IMAP could not open the pilot mailbox read-only")
+def _poll(client: _BoundedIMAP, expected: _Expected, deadline: float) -> None:
     while True:
         client.start_command()
         status, data = client.uid(
@@ -471,6 +466,47 @@ def _poll(
         sleep(min(_POLL_SECONDS, _remaining(deadline)))
 
 
+@contextmanager
+def _open_mailbox(
+    host: str, user: str, password: str, mailbox: str, deadline: float
+) -> Iterator[_BoundedIMAP]:
+    if (
+        type(host) is not str
+        or not _valid_name(host)
+        or not all(_text_setting(value) for value in (user, password, mailbox))
+        or not user.strip()
+        or not mailbox.strip()
+    ):
+        raise PilotReceiptError("Invalid pilot IMAP settings")
+    client = None
+    try:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.load_default_certs()
+        client = _BoundedIMAP(host, context, deadline)
+        client.start_command()
+        if client.login(_quoted(user), password)[0] != "OK":
+            raise PilotReceiptError("IMAP pilot login failed")
+        client.start_command()
+        if client.select(_quoted(mailbox), readonly=True)[0] != "OK":
+            raise PilotReceiptError("IMAP could not open the pilot mailbox read-only")
+        _remaining(deadline)
+        yield client
+    except (_ReceiptTimeout, TimeoutError):
+        raise PilotReceiptError("Timed out accessing the pilot mailbox") from None
+    except (imaplib.IMAP4.error, OSError, TypeError, ValueError, OverflowError):
+        raise PilotReceiptError("Pilot IMAP connection or protocol failed") from None
+    finally:
+        if client is not None:
+            with suppress(OSError):
+                client.shutdown()
+
+
+def check_mailbox(*, host: str, user: str, password: str, mailbox: str) -> None:
+    with _open_mailbox(host, user, password, mailbox, monotonic() + 30):
+        pass
+
+
 def wait_for_receipt(
     *,
     host: str,
@@ -485,32 +521,8 @@ def wait_for_receipt(
     wait_seconds: int,
 ) -> None:
     expected = _expected(message_id, sender, recipient, selector, authserv_id)
-    if (
-        type(host) is not str
-        or not _valid_name(host)
-        or not all(_text_setting(value) for value in (user, password, mailbox))
-        or not user.strip()
-        or not mailbox.strip()
-        or type(wait_seconds) is not int
-        or not 1 <= wait_seconds <= _MAX_WAIT_SECONDS
-    ):
+    if type(wait_seconds) is not int or not 1 <= wait_seconds <= _MAX_WAIT_SECONDS:
         raise PilotReceiptError("Invalid pilot IMAP settings")
     deadline = monotonic() + wait_seconds
-    client = None
-    try:
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        context.minimum_version = ssl.TLSVersion.TLSv1_2
-        context.load_default_certs()
-        client = _BoundedIMAP(host, context, deadline)
-        client.start_command()
-        if client.login(_quoted(user), password)[0] != "OK":
-            raise PilotReceiptError("IMAP pilot login failed")
-        _poll(client, mailbox, expected, deadline)
-    except (_ReceiptTimeout, TimeoutError):
-        raise PilotReceiptError("Timed out waiting for the pilot receipt") from None
-    except (imaplib.IMAP4.error, OSError, TypeError, ValueError, OverflowError):
-        raise PilotReceiptError("Pilot IMAP connection or protocol failed") from None
-    finally:
-        if client is not None:
-            with suppress(OSError):
-                client.shutdown()
+    with _open_mailbox(host, user, password, mailbox, deadline) as client:
+        _poll(client, expected, deadline)

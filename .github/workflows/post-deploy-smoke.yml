@@ -38,6 +38,6 @@ jobs:
           POST_DEPLOY_SEND_MODE: ${{ vars.POST_DEPLOY_SEND_MODE || 'sandbox' }}
           POST_DEPLOY_SENDER: ${{ vars.POST_DEPLOY_SENDER }}
           POST_DEPLOY_RECIPIENTS: ${{ vars.POST_DEPLOY_RECIPIENTS }}
-          POST_DEPLOY_SUBJECT: ${{ vars.POST_DEPLOY_SUBJECT || 'POSTLINE OS post-deploy test' }}
-          POST_DEPLOY_TEXT: ${{ vars.POST_DEPLOY_TEXT || 'This is a POSTLINE OS post-deploy test message.' }}
+          POST_DEPLOY_SUBJECT: ${{ vars.POST_DEPLOY_SUBJECT || 'PostLineOs post-deploy test' }}
+          POST_DEPLOY_TEXT: ${{ vars.POST_DEPLOY_TEXT || 'This is a PostLineOs post-deploy test message.' }}
         run: python scripts/post_deploy_smoke.py

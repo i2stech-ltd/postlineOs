@@ -1,6 +1,9 @@
 
 # Ignore environment file with secrets
 config.env
+.env
+.env.*
+!.env.example
 
 # Documentation (allow tracked docs)
 # docs/

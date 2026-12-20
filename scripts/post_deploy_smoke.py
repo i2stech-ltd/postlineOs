@@ -2,19 +2,26 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 import urllib.error
 import urllib.request
 import uuid
+from http.client import HTTPException
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 
 def _env(name: str, default: str = "") -> str:
     return os.environ.get(name, default).strip()
 
 
-def _req(method: str, url: str, key: str = "", body: dict | None = None, idem: str = "") -> tuple[int, object]:
+def _req(
+    method: str, url: str, key: str = "", body: dict | None = None, idem: str = ""
+) -> tuple[int, object]:
     data = None if body is None else json.dumps(body).encode("utf-8")
-    headers = {"Accept": "application/json", "User-Agent": "POSTLINE-OS-DeploySmoke/1.0"}
+    headers = {"Accept": "application/json", "User-Agent": "PostLineOs-DeploySmoke/1.0"}
     if key:
         headers["Authorization"] = f"Bearer {key}"
     if body is not None:
@@ -22,89 +29,106 @@ def _req(method: str, url: str, key: str = "", body: dict | None = None, idem: s
     if idem:
         headers["Idempotency-Key"] = idem
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    opener = urllib.request.build_opener(_NoRedirect())
     try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            raw = resp.read()
-            return resp.status, (json.loads(raw) if raw else {})
+        response = opener.open(req, timeout=20)
     except urllib.error.HTTPError as exc:
-        raw = exc.read().decode("utf-8", "replace")
+        response = exc
+    with response:
         try:
-            payload = json.loads(raw)
-        except Exception:
-            payload = {"detail": raw}
-        return exc.code, payload
+            return response.status, json.loads(response.read())
+        except ValueError:
+            return response.status, None
 
 
-def main() -> int:
-    origin = _env("POSTLINE_ORIGIN", _env("SAAS_PUBLIC_ORIGIN", "http://127.0.0.1:8000")).rstrip("/")
-    api_key = _env("POSTLINE_API_KEY")
-    mode = _env("POST_DEPLOY_SEND_MODE", "sandbox").lower() or "sandbox"
-    sender = _env("POST_DEPLOY_SENDER")
-    recipients = [r.strip() for r in _env("POST_DEPLOY_RECIPIENTS").replace(";", ",").split(",") if r.strip()]
-    subject = _env("POST_DEPLOY_SUBJECT", "POSTLINE OS post-deploy test")
-    text = _env("POST_DEPLOY_TEXT", "This is a POSTLINE OS post-deploy test message.")
-    send_enabled = _env("POST_DEPLOY_SEND", "false").lower() in {"1", "true", "yes"}
-
-    report: dict[str, object] = {"origin": origin, "send_enabled": send_enabled, "mode": mode}
-
-    status, health = _req("GET", origin + "/v1/health")
+def _smoke(origin: str, mode: str, send_enabled: bool, report: dict[str, object]) -> None:
+    try:
+        status, health = _req("GET", origin + "/v1/ready")
+    except (OSError, ValueError, HTTPException):
+        report["error"] = "Could not read the readiness response"
+        return
     report["health_status"] = status
-    report["health"] = health
-    if status != 200 or not isinstance(health, dict) or health.get("status") != "ok":
-        print(json.dumps(report, indent=2, ensure_ascii=False))
-        return 1
+    report["health"] = health if health in ({"status": "ok"}, {"status": "unavailable"}) else None
+    if status != 200 or health != {"status": "ok"}:
+        report["error"] = "PostLineOs is not ready"
+        return
 
+    api_key = _env("POSTLINE_API_KEY")
     if api_key:
-        s_status, setup = _req("GET", origin + "/v1/setup/status", key=api_key)
-        report["setup_http_status"] = s_status
-        if isinstance(setup, dict):
-            report["setup"] = {
-                "readiness_score": setup.get("readiness_score"),
-                "readiness_label": setup.get("readiness_label"),
-                "missing": setup.get("missing"),
-                "live_sending": setup.get("live_sending"),
-                "live_pilot_ready": setup.get("live_pilot_ready"),
-            }
-        else:
-            report["setup"] = setup
-        if s_status != 200:
-            print(json.dumps(report, indent=2, ensure_ascii=False))
-            return 1
+        try:
+            status, setup = _req("GET", origin + "/v1/setup/status", key=api_key)
+        except (OSError, ValueError, HTTPException):
+            report["error"] = "Could not read the authenticated setup response"
+            return
+        report["setup_http_status"] = status
+        if status != 200 or not isinstance(setup, dict):
+            report["error"] = "Authenticated setup check failed"
+            return
+        score = setup.get("readiness_score")
+        label = setup.get("readiness_label")
+        report["setup"] = {
+            "readiness_score": score if type(score) is int and 0 <= score <= 100 else None,
+            "readiness_label": label if label in ("live-ready", "sandbox-ready", "starting") else None,
+            "live_sending": setup.get("live_sending") is True,
+            "live_pilot_ready": setup.get("live_pilot_ready") is True,
+        }
     else:
         report["setup"] = "skipped (POSTLINE_API_KEY not provided)"
 
-    results = []
-    if send_enabled:
-        if mode not in {"sandbox", "live"}:
-            report["error"] = "POST_DEPLOY_SEND_MODE must be sandbox or live"
-            print(json.dumps(report, indent=2, ensure_ascii=False))
-            return 1
-        if not api_key or not sender or not recipients:
-            report["error"] = "POST_DEPLOY_SEND requires POSTLINE_API_KEY, POST_DEPLOY_SENDER, POST_DEPLOY_RECIPIENTS"
-            print(json.dumps(report, indent=2, ensure_ascii=False))
-            return 1
-        # safety: keep small by default
+    results: list[dict[str, object]] = []
+    report["send_results"] = results
+    if not send_enabled:
+        return
+    if mode not in {"sandbox", "live"}:
+        report["error"] = "POST_DEPLOY_SEND_MODE must be sandbox or live"
+        return
+    sender = _env("POST_DEPLOY_SENDER")
+    recipients = [r.strip() for r in _env("POST_DEPLOY_RECIPIENTS").replace(";", ",").split(",") if r.strip()]
+    if not api_key or not sender or not recipients:
+        report["error"] = "POST_DEPLOY_SEND requires POSTLINE_API_KEY, POST_DEPLOY_SENDER, POST_DEPLOY_RECIPIENTS"
+        return
+    try:
         max_n = int(_env("POST_DEPLOY_MAX_RECIPIENTS", "5") or "5")
-        recipients = recipients[:max(1, max_n)]
-        report["recipients_count"] = len(recipients)
-        for i, recipient in enumerate(recipients, start=1):
-            idem = _env("POST_DEPLOY_IDEMPOTENCY_PREFIX", "post-deploy") + f"-{uuid.uuid4()}"
+    except ValueError:
+        report["error"] = "POST_DEPLOY_MAX_RECIPIENTS must be an integer"
+        return
+    recipients = recipients[:max(1, max_n)]
+    report["recipients_count"] = len(recipients)
+    subject = _env("POST_DEPLOY_SUBJECT", "PostLineOs post-deploy test")
+    text = _env("POST_DEPLOY_TEXT", "This is a PostLineOs post-deploy test message.")
+    prefix = _env("POST_DEPLOY_IDEMPOTENCY_PREFIX", "post-deploy")
+    expected = "sandboxed" if mode == "sandbox" else "queued"
+    for i, recipient in enumerate(recipients, start=1):
+        try:
             code, payload = _req(
                 "POST",
                 origin + "/v1/messages",
                 key=api_key,
-                idem=idem,
+                idem=f"{prefix}-{uuid.uuid4()}",
                 body={"sender": sender, "recipient": recipient, "subject": subject, "text": text, "mode": mode},
             )
-            results.append({"recipient": recipient, "http_status": code, "result": payload})
-            if code >= 400:
-                report["send_results"] = results
-                report["error"] = "One or more test sends failed (gates/config may block live sends by design)."
-                print(json.dumps(report, indent=2, ensure_ascii=False))
-                return 1
-    report["send_results"] = results
+        except (OSError, ValueError, HTTPException):
+            report["error"] = "Could not read the test send response"
+            return
+        result: dict[str, object] = {"recipient_index": i, "http_status": code}
+        results.append(result)
+        if code != 202 or not isinstance(payload, dict) or payload.get("status") != expected:
+            report["error"] = "Test send was not accepted; check send mode and operator configuration"
+            return
+        result["status"] = expected
+
+
+def main() -> int:
+    origin = _env("POSTLINE_ORIGIN", _env("SAAS_PUBLIC_ORIGIN", "http://127.0.0.1:8000")).rstrip("/")
+    mode = _env("POST_DEPLOY_SEND_MODE", "sandbox").lower() or "sandbox"
+    send_enabled = _env("POST_DEPLOY_SEND", "false").lower() in {"1", "true", "yes"}
+    report: dict[str, object] = {
+        "send_enabled": send_enabled,
+        "mode": mode if mode in {"sandbox", "live"} else "invalid",
+    }
+    _smoke(origin, mode, send_enabled, report)
     print(json.dumps(report, indent=2, ensure_ascii=False))
-    return 0
+    return int("error" in report)
 
 
 if __name__ == "__main__":
