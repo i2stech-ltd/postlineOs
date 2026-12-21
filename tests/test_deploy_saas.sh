@@ -20,22 +20,22 @@ setup() {
         -e 's/\$EUID == 0/1 == 1/' -e "s/== 0:/== $(id -u):/g" \
         -e "s|/etc/os-release|$MOCK_ROOT/etc/os-release|g" \
         -e "s|/run/systemd/system|$MOCK_ROOT/run/systemd/system|g" \
-        -e "s|/run/lock/sendpower|$MOCK_ROOT/run/lock/sendpower|g" \
+        -e "s|/run/lock/postline|$MOCK_ROOT/run/lock/postline|g" \
         -e "s|/etc/postfix|$MOCK_ROOT/etc/postfix|g" \
         -e "s|/opt/postline-os|$MOCK_ROOT/opt/postline-os|g" \
         -e "s|/etc/postline-os|$MOCK_ROOT/etc/postline-os|g" \
         -e "s|/var/lib/postline-os|$MOCK_ROOT/var/lib/postline-os|g" \
         -e "s|/usr/sbin/sendmail|$MOCK_ROOT/usr/sbin/sendmail|g" \
-        -e "s|^base=/opt/sendpower|base=$MOCK_ROOT/opt/sendpower|" \
-        -e "s|^config=/etc/sendpower|config=$MOCK_ROOT/etc/sendpower|" \
-        -e "s|^state=/var/lib/sendpower|state=$MOCK_ROOT/var/lib/sendpower|" \
+        -e "s|^base=/opt/postline|base=$MOCK_ROOT/opt/postline|" \
+        -e "s|^config=/etc/postline|config=$MOCK_ROOT/etc/postline|" \
+        -e "s|^state=/var/lib/postline|state=$MOCK_ROOT/var/lib/postline|" \
         -e "s|^units=/etc/systemd/system|units=$MOCK_ROOT/etc/systemd/system|" \
         "$repo/deploy-saas.sh" > "$MOCK_ROOT/checkout/deploy-saas.sh"
     cat > "$MOCK_ROOT/bin/mock" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 command_name=${0##*/}
-app="$MOCK_ROOT/opt/sendpower/app"
+app="$MOCK_ROOT/opt/postline/app"
 printf '%s %s\n' "$command_name" "$*" >> "$MOCK_ROOT/commands"
 case "$command_name" in
     apt-get)
@@ -64,7 +64,7 @@ case "$command_name" in
         if [[ $* == *':443'* ]]; then
             [[ ${MOCK_WEB_PORT_BUSY:-false} != true ]] || printf '%s\n' 'LISTEN 0 64 0.0.0.0:443'
         else
-            if [[ ${MOCK_PORT_BUSY:-false} == true || -f "$MOCK_ROOT/run/sendpower-api.service" ]]; then
+            if [[ ${MOCK_PORT_BUSY:-false} == true || -f "$MOCK_ROOT/run/postline-api.service" ]]; then
                 printf '%s\n' 'LISTEN 0 64 127.0.0.1:8000'
             fi
         fi
@@ -88,16 +88,16 @@ case "$command_name" in
             if IFS= read -r input; then
                 exit 1
             fi
-            [[ -f "$MOCK_ROOT/opt/sendpower/.installed" ]]
-            [[ -f "$MOCK_ROOT/run/sendpower-worker.service" ]]
+            [[ -f "$MOCK_ROOT/opt/postline/.installed" ]]
+            [[ -f "$MOCK_ROOT/run/postline-worker.service" ]]
             [[ ${MOCK_PILOT_FAIL:-false} == false ]]
         fi
         ;;
     runuser)
-        credentials="$MOCK_ROOT/etc/sendpower/owner-credentials"
-        db="$MOCK_ROOT/var/lib/sendpower/saas.sqlite3"
-        [[ $* == "-u sendpower -- $app/.venv/bin/python -E -s -B -u -m saas.security --db $db seed-owner" ]]
-        [[ $PWD == "$app" && -f "$MOCK_ROOT/run/sendpower-api.service" && ! -e "$MOCK_ROOT/run/sendpower-worker.service" ]]
+        credentials="$MOCK_ROOT/etc/postline/owner-credentials"
+        db="$MOCK_ROOT/var/lib/postline/saas.sqlite3"
+        [[ $* == "-u postline -- $app/.venv/bin/python -E -s -B -u -m saas.security --db $db seed-owner" ]]
+        [[ $PWD == "$app" && -f "$MOCK_ROOT/run/postline-api.service" && ! -e "$MOCK_ROOT/run/postline-worker.service" ]]
         [[ /proc/$$/fd/0 -ef "$credentials" && $(stat -c '%u:%a:%h' "$credentials") == "$(id -u):600:1" ]]
         "$REAL_PYTHON3" -I -B -c 'import os; password = os.pread(0, 128, 0).splitlines()[1].split()[1]; assert not any(password in value for value in os.environb.values())'
         [[ ${MOCK_SEED_FAIL:-false} == false ]]
@@ -108,8 +108,8 @@ case "$command_name" in
             cat|is-enabled) exit 1 ;;
             start|restart)
                 [[ -x "$app/.venv/bin/python" ]]
-                if [[ $2 == sendpower-api.service ]]; then
-                    install -d -m 0700 "$MOCK_ROOT/var/lib/sendpower"
+                if [[ $2 == postline-api.service ]]; then
+                    install -d -m 0700 "$MOCK_ROOT/var/lib/postline"
                 fi
                 touch "$MOCK_ROOT/run/$2"
                 ;;
@@ -129,7 +129,7 @@ case "$command_name" in
                 ;;
             is-active)
                 [[ -f "$MOCK_ROOT/run/$3" ]]
-                if [[ $3 == sendpower-worker.service ]]; then
+                if [[ $3 == postline-worker.service ]]; then
                     [[ ${MOCK_WORKER_FAIL:-false} == false ]]
                     [[ ! -L "$app/.venv" || ${MOCK_NEW_WORKER_FAIL:-false} == false ]]
                 fi
@@ -137,7 +137,7 @@ case "$command_name" in
             stop)
                 rm -f "$MOCK_ROOT/run/$2" "$MOCK_ROOT/run/${3:-$2}"
                 if [[ ${MOCK_ENABLE_LIVE_ON_STOP:-false} == true ]]; then
-                    sed -i 's/^SAAS_LIVE_SENDING=.*/SAAS_LIVE_SENDING=true/' "$MOCK_ROOT/etc/sendpower/app.env"
+                    sed -i 's/^SAAS_LIVE_SENDING=.*/SAAS_LIVE_SENDING=true/' "$MOCK_ROOT/etc/postline/app.env"
                 fi
                 ;;
             disable) rm -f "$MOCK_ROOT/run/${3:-$2}" "$MOCK_ROOT/run/${4:-$2}" ;;
@@ -147,7 +147,7 @@ case "$command_name" in
         if [[ ${@: -1} == https://dashboard.example.com/v1/ready ]]; then
             [[ $* == *'--resolve dashboard.example.com:443:127.0.0.1'* && $* != *--insecure* ]]
             [[ -f "$MOCK_ROOT/run/postline-dashboard.service" ]]
-            [[ $(< "$MOCK_ROOT/etc/sendpower/app.env") == *'SAAS_TRUST_LOOPBACK_PROXY=true'* ]]
+            [[ $(< "$MOCK_ROOT/etc/postline/app.env") == *'SAAS_TRUST_LOOPBACK_PROXY=true'* ]]
             [[ ${MOCK_TLS_FAIL:-false} == false ]] || exit 60
             printf '%s\n' '{"status":"ok"}'
         else
@@ -179,7 +179,7 @@ expect_failure() {
 }
 
 verify_seeded_owner() {
-    local config="$MOCK_ROOT/etc/sendpower" state="$MOCK_ROOT/var/lib/sendpower"
+    local config="$MOCK_ROOT/etc/postline" state="$MOCK_ROOT/var/lib/postline"
     [[ $(stat -c '%u:%a' "$config") == "$(id -u):700" ]]
     [[ ! -L "$config/owner-credentials" && $(stat -c '%u:%a:%h' "$config/owner-credentials") == "$(id -u):600:1" ]]
     [[ ! -e "$config/.owner-credentials.pending" && ! -L "$config/.owner-credentials.pending" ]]
@@ -192,7 +192,7 @@ import sqlite3
 import sys
 
 root = Path(sys.argv[1])
-config = root / "etc/sendpower"
+config = root / "etc/postline"
 match = re.fullmatch(rb"Email: (owner@postline\.invalid)\nPassword: ([A-Za-z0-9_-]{43})\n",
                      (config / "owner-credentials").read_bytes())
 assert match is not None, "Unexpected initial credentials format"
@@ -201,7 +201,7 @@ for path in (root / "output", root / "commands", config / "app.env",
              *(root / "etc/systemd/system").glob("*.service")):
     data = path.read_bytes()
     assert password not in data and email not in data, f"Initial credentials leaked into {path.name}"
-db = root / "var/lib/sendpower/saas.sqlite3"
+db = root / "var/lib/postline/saas.sqlite3"
 assert password not in db.read_bytes(), "Plaintext password stored in SQLite"
 with closing(sqlite3.connect(db)) as conn:
     assert conn.execute("SELECT email FROM tenants").fetchall() == [(email.decode(),)]
@@ -210,15 +210,15 @@ with closing(sqlite3.connect(db)) as conn:
 PY
 }
 
-owner_cli='runuser -u sendpower -- /opt/sendpower/app/.venv/bin/python -E -s -B -m saas.security --db /var/lib/sendpower/saas.sqlite3 reset-password'
-owner_path=/etc/sendpower/owner-credentials
+owner_cli='runuser -u postline -- /opt/postline/app/.venv/bin/python -E -s -B -m saas.security --db /var/lib/postline/saas.sqlite3 reset-password'
+owner_path=/etc/postline/owner-credentials
 help=$(bash "$repo/deploy-saas.sh" --help)
 [[ "$help" == *'--upgrade'* && "$help" == *"$owner_path"* && "$help" == *"$owner_cli"* && "$help" == *'interactive SSH'* ]]
 
 setup success
 run_installer || { cat "$MOCK_ROOT/output"; exit 1; }
-base="$MOCK_ROOT/opt/sendpower"
-config="$MOCK_ROOT/etc/sendpower"
+base="$MOCK_ROOT/opt/postline"
+config="$MOCK_ROOT/etc/postline"
 units="$MOCK_ROOT/etc/systemd/system"
 commands=$(< "$MOCK_ROOT/commands")
 [[ "$commands" == *'systemctl mask postfix.service postfix@.service'*'apt-get '* ]]
@@ -229,13 +229,13 @@ commands=$(< "$MOCK_ROOT/commands")
 [[ $(< "$MOCK_ROOT/output") == *"$owner_path"*"$owner_cli"* ]]
 [[ "$commands" != *'systemctl start postfix'* && "$commands" != *'systemctl unmask'* ]]
 [[ "$commands" == *'pip --isolated --disable-pip-version-check --no-input'*'pip check'* ]]
-[[ "$commands" == *'systemctl start sendpower-api.service'*'http://127.0.0.1:8000/v1/ready'*'runuser -u sendpower -- '*'-m saas.security'*'seed-owner'*'systemctl start sendpower-worker.service'*'systemctl enable sendpower-api.service sendpower-worker.service'* ]]
+[[ "$commands" == *'systemctl start postline-api.service'*'http://127.0.0.1:8000/v1/ready'*'runuser -u postline -- '*'-m saas.security'*'seed-owner'*'systemctl start postline-worker.service'*'systemctl enable postline-api.service postline-worker.service'* ]]
 verify_seeded_owner
-[[ $(< "$config/app.env") == *"SAAS_DB_PATH=$MOCK_ROOT/var/lib/sendpower/saas.sqlite3"*'SAAS_DELIVERY_TRANSPORT=postfix'*'SAAS_LIVE_SENDING=false' ]]
+[[ $(< "$config/app.env") == *"SAAS_DB_PATH=$MOCK_ROOT/var/lib/postline/saas.sqlite3"*'SAAS_DELIVERY_TRANSPORT=postfix'*'SAAS_LIVE_SENDING=false' ]]
 [[ $(stat -c %a "$config/app.env") == 600 && ! -e "$base/app/config.env" && ! -e "$base/app/data" ]]
-[[ $(< "$units/sendpower-api.service") == *'--host 127.0.0.1 --port 8000'* ]]
+[[ $(< "$units/postline-api.service") == *'--host 127.0.0.1 --port 8000'* ]]
 for unit in "$units"/*.service; do
-    [[ $(< "$unit") == *'Type=exec'*'User=sendpower'*'StateDirectoryMode=0700'*'ProtectSystem=strict'* ]]
+    [[ $(< "$unit") == *'Type=exec'*'User=postline'*'StateDirectoryMode=0700'*'ProtectSystem=strict'* ]]
 done
 if [[ ${VERIFY_SYSTEMD_UNITS:-false} == true ]]; then
     systemd-analyze --man=no --generators=no verify "$units"/*.service
@@ -243,8 +243,8 @@ fi
 
 verify_packed_runtime() (
     local root=$tmp/success
-    cd -- "$root/opt/sendpower/app"
-    python3 -I -B - "$root/etc/sendpower/app.env" "$root/etc/systemd/system/sendpower-api.service" "$repo/scripts/post_deploy_smoke.py" <<'PY'
+    cd -- "$root/opt/postline/app"
+    python3 -I -B - "$root/etc/postline/app.env" "$root/etc/systemd/system/postline-api.service" "$repo/scripts/post_deploy_smoke.py" <<'PY'
 from contextlib import closing
 from http.client import HTTPConnection
 import json
@@ -342,7 +342,7 @@ setup legacy_postline
 mkdir "$MOCK_ROOT/opt/postline-os"
 printf '%s\n' 'existing instance' > "$MOCK_ROOT/opt/postline-os/marker"
 expect_failure 'Legacy PostLine OS installation found'
-[[ ! -s "$MOCK_ROOT/commands" && ! -e "$MOCK_ROOT/opt/sendpower" ]]
+[[ ! -s "$MOCK_ROOT/commands" && ! -e "$MOCK_ROOT/opt/postline" ]]
 [[ $(< "$MOCK_ROOT/opt/postline-os/marker") == 'existing instance' ]]
 
 setup unsupported
@@ -367,21 +367,21 @@ expect_failure 'stopped while installing packages'
 unset MOCK_APT_FAIL
 [[ $(< "$MOCK_ROOT/commands") != *'systemctl start'* ]]
 run_installer
-[[ -f "$MOCK_ROOT/opt/sendpower/.installed" ]]
+[[ -f "$MOCK_ROOT/opt/postline/.installed" ]]
 
 setup failed_health
 export MOCK_HEALTH_FAIL=true
 expect_failure 'API did not become ready'
 unset MOCK_HEALTH_FAIL
-[[ $(< "$MOCK_ROOT/commands") == *'systemctl disable --now sendpower-worker.service sendpower-api.service'* ]]
-[[ ! -e "$MOCK_ROOT/opt/sendpower/.installed" && ! -e "$MOCK_ROOT/run/sendpower-api.service" ]]
+[[ $(< "$MOCK_ROOT/commands") == *'systemctl disable --now postline-worker.service postline-api.service'* ]]
+[[ ! -e "$MOCK_ROOT/opt/postline/.installed" && ! -e "$MOCK_ROOT/run/postline-api.service" ]]
 
 setup interrupted_seed
-config="$MOCK_ROOT/etc/sendpower"
-state="$MOCK_ROOT/var/lib/sendpower"
-base="$MOCK_ROOT/opt/sendpower"
+config="$MOCK_ROOT/etc/postline"
+state="$MOCK_ROOT/var/lib/postline"
+base="$MOCK_ROOT/opt/postline"
 MOCK_SEED_FAIL=true expect_failure 'Could not seed the managed dashboard owner'
-[[ ! -e "$state/saas.sqlite3" && ! -e "$base/.installed" && ! -e "$MOCK_ROOT/run/sendpower-api.service" ]]
+[[ ! -e "$state/saas.sqlite3" && ! -e "$base/.installed" && ! -e "$MOCK_ROOT/run/postline-api.service" ]]
 cp -p -- "$config/owner-credentials" "$MOCK_ROOT/original-credentials"
 ln -- "$config/owner-credentials" "$config/.owner-credentials.pending"
 run_installer
@@ -391,7 +391,7 @@ cp -p -- "$state/saas.sqlite3" "$MOCK_ROOT/original.sqlite3"
 rm -- "$base/.installed"
 : > "$MOCK_ROOT/commands"
 run_installer
-[[ $(< "$MOCK_ROOT/commands") == *'systemctl stop sendpower-worker.service sendpower-api.service'*'seed-owner'* ]]
+[[ $(< "$MOCK_ROOT/commands") == *'systemctl stop postline-worker.service postline-api.service'*'seed-owner'* ]]
 [[ $(< "$MOCK_ROOT/output") == *"$owner_path"* ]]
 cmp -s -- "$config/owner-credentials" "$MOCK_ROOT/original-credentials"
 cmp -s -- "$state/saas.sqlite3" "$MOCK_ROOT/original.sqlite3"
@@ -414,7 +414,7 @@ cmp -s -- "$state/saas.sqlite3" "$MOCK_ROOT/reset.sqlite3"
 verify_seeded_owner
 
 setup unsafe_owner_credentials
-config="$MOCK_ROOT/etc/sendpower"
+config="$MOCK_ROOT/etc/postline"
 MOCK_PIP_FAIL=true expect_failure 'stopped while installing Python dependencies'
 ln -s -- "$MOCK_ROOT/missing-target" "$config/owner-credentials"
 expect_failure 'Expected a root-owned 0600 initial owner credentials file'
@@ -432,24 +432,24 @@ setup failed_worker
 export MOCK_WORKER_FAIL=true
 expect_failure 'worker did not stay active'
 unset MOCK_WORKER_FAIL
-[[ $(< "$MOCK_ROOT/commands") == *'systemctl disable --now sendpower-worker.service sendpower-api.service'* ]]
-[[ ! -e "$MOCK_ROOT/opt/sendpower/.installed" && ! -e "$MOCK_ROOT/run/sendpower-worker.service" ]]
+[[ $(< "$MOCK_ROOT/commands") == *'systemctl disable --now postline-worker.service postline-api.service'* ]]
+[[ ! -e "$MOCK_ROOT/opt/postline/.installed" && ! -e "$MOCK_ROOT/run/postline-worker.service" ]]
 
 setup modified_env
 export MOCK_HEALTH_FAIL=true
 expect_failure 'API did not become ready'
 unset MOCK_HEALTH_FAIL
-printf '%s\n' 'SAAS_LIVE_SENDING=true' >> "$MOCK_ROOT/etc/sendpower/app.env"
+printf '%s\n' 'SAAS_LIVE_SENDING=true' >> "$MOCK_ROOT/etc/postline/app.env"
 : > "$MOCK_ROOT/commands"
 expect_failure 'Environment changed before the sandbox install completed'
-[[ $(< "$MOCK_ROOT/etc/sendpower/app.env") == *'SAAS_LIVE_SENDING=true' ]]
+[[ $(< "$MOCK_ROOT/etc/postline/app.env") == *'SAAS_LIVE_SENDING=true' ]]
 [[ $(< "$MOCK_ROOT/commands") != *'systemctl start'* ]]
 
 setup pilot
 run_installer --pilot /root/pilot.json
 commands=$(< "$MOCK_ROOT/commands")
-[[ "$commands" == *'systemctl enable sendpower-api.service sendpower-worker.service'*'python -E -s -B -u -m saas.pilot -- /root/pilot.json'* ]]
-[[ $(< "$MOCK_ROOT/etc/sendpower/app.env") == *'SAAS_LIVE_SENDING=false' ]]
+[[ "$commands" == *'systemctl enable postline-api.service postline-worker.service'*'python -E -s -B -u -m saas.pilot -- /root/pilot.json'* ]]
+[[ $(< "$MOCK_ROOT/etc/postline/app.env") == *'SAAS_LIVE_SENDING=false' ]]
 : > "$MOCK_ROOT/commands"
 run_installer --pilot-example
 [[ $(< "$MOCK_ROOT/commands") == 'python -E -s -B -u -m saas.pilot --example' ]]
@@ -461,8 +461,8 @@ if run_installer --pilot /root/pilot.json; then
     exit 1
 fi
 unset MOCK_PILOT_FAIL
-[[ -f "$MOCK_ROOT/opt/sendpower/.installed" && -f "$MOCK_ROOT/run/sendpower-worker.service" ]]
-[[ $(< "$MOCK_ROOT/etc/sendpower/app.env") == *'SAAS_LIVE_SENDING=false' ]]
+[[ -f "$MOCK_ROOT/opt/postline/.installed" && -f "$MOCK_ROOT/run/postline-worker.service" ]]
+[[ $(< "$MOCK_ROOT/etc/postline/app.env") == *'SAAS_LIVE_SENDING=false' ]]
 [[ $(< "$MOCK_ROOT/commands") != *'systemctl disable --now'* ]]
 
 setup invalid_pilot_arguments
@@ -474,11 +474,11 @@ fi
 
 setup upgrade_without_install
 expect_failure 'requires a completed managed installation' --upgrade
-[[ ! -s "$MOCK_ROOT/commands" && ! -e "$MOCK_ROOT/opt/sendpower" ]]
-mkdir "$MOCK_ROOT/opt/sendpower"
+[[ ! -s "$MOCK_ROOT/commands" && ! -e "$MOCK_ROOT/opt/postline" ]]
+mkdir "$MOCK_ROOT/opt/postline"
 expect_failure 'Refusing to overwrite' --upgrade
-chmod 0755 "$MOCK_ROOT/opt/sendpower"
-touch "$MOCK_ROOT/opt/sendpower/.managed"
+chmod 0755 "$MOCK_ROOT/opt/postline"
+touch "$MOCK_ROOT/opt/postline/.managed"
 expect_failure 'requires a completed managed installation' --upgrade
 expect_failure 'Unexpected argument' --upgrade --pilot /root/pilot.json
 [[ ! -s "$MOCK_ROOT/commands" ]]
@@ -486,8 +486,8 @@ expect_failure 'Unexpected argument' --upgrade --pilot /root/pilot.json
 setup_upgrade() {
     setup "$1"
     run_installer
-    base="$MOCK_ROOT/opt/sendpower"
-    config="$MOCK_ROOT/etc/sendpower"
+    base="$MOCK_ROOT/opt/postline"
+    config="$MOCK_ROOT/etc/postline"
     units="$MOCK_ROOT/etc/systemd/system"
     printf '%s\n' 'original runtime' > "$base/app/previous-runtime"
     : > "$MOCK_ROOT/commands"
@@ -506,10 +506,10 @@ printf '%s\n' 'old billing runtime' > "$base/app/saas/billing.py"
 printf '%s\n' 'new runtime' >> "$MOCK_ROOT/checkout/saas/static/dashboard.js"
 printf '%s\n' 'DKIM fixture' > "$base/sender.dkim.pem"
 chmod 0640 "$base/sender.dkim.pem"
-state="$MOCK_ROOT/var/lib/sendpower"
+state="$MOCK_ROOT/var/lib/postline"
 sed -i 's/^SAAS_LIVE_SENDING=.*/  SAAS_LIVE_SENDING = "No"/' "$config/app.env"
 printf '%s\n' "SAAS_DIRECT_DKIM_KEY_FILE=$base/sender.dkim.pem" 'SAAS_SANDBOX_MONTHLY_LIMIT=123' >> "$config/app.env"
-sed -i 's/^Description=.*/Description=Local SendPower API/' "$units/sendpower-api.service"
+sed -i 's/^Description=.*/Description=Local PostLine OS API/' "$units/postline-api.service"
 mkdir "$MOCK_ROOT/before"
 for path in "$config/app.env" "$config/owner-credentials" "$state/saas.sqlite3" "$base/sender.dkim.pem" "$units"/*.service; do
     cp -p -- "$path" "$MOCK_ROOT/before/"
@@ -520,14 +520,14 @@ for _ in from-legacy from-one-owner; do
     run_installer --upgrade || { cat "$MOCK_ROOT/output"; exit 1; }
     [[ $(< "$MOCK_ROOT/output") == *'managed runtime upgraded'* ]]
     commands=$(< "$MOCK_ROOT/commands")
-    [[ "$commands" == *'pip check'*'systemctl stop sendpower-worker.service sendpower-api.service'*'systemctl start sendpower-api.service'*'/v1/ready'*'systemctl start sendpower-worker.service'* ]]
+    [[ "$commands" == *'pip check'*'systemctl stop postline-worker.service postline-api.service'*'systemctl start postline-api.service'*'/v1/ready'*'systemctl start postline-worker.service'* ]]
     upgrade_has_no_side_effects
     [[ -L "$base/app/.venv" && -x "$base/app/.venv/bin/python" && ! -e "$base/app/previous-runtime" ]]
     if [[ "$old_venv" != "$base/app/.venv" ]]; then
         [[ ! -e "$old_venv" ]]
     fi
     [[ ! -e "$base/app/saas/billing.py" && $(< "$base/app/saas/static/dashboard.js") == *'new runtime' ]]
-    [[ -f "$base/.installed" && -f "$MOCK_ROOT/run/sendpower-worker.service" ]]
+    [[ -f "$base/.installed" && -f "$MOCK_ROOT/run/postline-worker.service" ]]
     for path in "$config/app.env" "$config/owner-credentials" "$state/saas.sqlite3" "$base/sender.dkim.pem" "$units"/*.service; do
         saved="$MOCK_ROOT/before/${path##*/}"
         cmp -- "$path" "$saved"
@@ -567,14 +567,14 @@ expect_failure 'Cannot verify that live sending is off' --upgrade
 [[ $(< "$base/app/sender.dkim.pem") == 'DKIM fixture' ]]
 commands=$(< "$MOCK_ROOT/commands")
 [[ "$commands" != *' -m venv '* && "$commands" != *'systemctl stop'* && "$commands" != *'systemctl start'* ]]
-[[ -f "$base/app/previous-runtime" && -f "$MOCK_ROOT/run/sendpower-worker.service" ]]
+[[ -f "$base/app/previous-runtime" && -f "$MOCK_ROOT/run/postline-worker.service" ]]
 
 setup_upgrade failed_upgrade_staging
 export MOCK_PIP_FAIL=true
 expect_failure 'stopped while staging the new runtime' --upgrade
 unset MOCK_PIP_FAIL
 [[ $(< "$MOCK_ROOT/commands") != *'systemctl stop'* ]]
-[[ -f "$base/app/previous-runtime" && -f "$MOCK_ROOT/run/sendpower-worker.service" ]]
+[[ -f "$base/app/previous-runtime" && -f "$MOCK_ROOT/run/postline-worker.service" ]]
 [[ -z $(find "$base" -maxdepth 1 -name '.runtime.*' -print -quit) ]]
 
 for service in api worker; do
@@ -590,7 +590,7 @@ for service in api worker; do
     fi
     [[ $(< "$MOCK_ROOT/output") == *'previous runtime restored'* ]]
     [[ -f "$base/app/previous-runtime" && ! -L "$base/app/.venv" ]]
-    [[ -f "$MOCK_ROOT/run/sendpower-api.service" && -f "$MOCK_ROOT/run/sendpower-worker.service" ]]
+    [[ -f "$MOCK_ROOT/run/postline-api.service" && -f "$MOCK_ROOT/run/postline-worker.service" ]]
     [[ -z $(find "$base" -maxdepth 1 -name '.runtime.*' -print -quit) ]]
     upgrade_has_no_side_effects
 done
@@ -601,33 +601,33 @@ expect_failure 'could not be restored safely' --upgrade
 unset MOCK_ENABLE_LIVE_ON_STOP
 [[ $(< "$config/app.env") == *'SAAS_LIVE_SENDING=true'* && -f "$base/app/previous-runtime" ]]
 [[ $(< "$MOCK_ROOT/commands") != *'systemctl start'* ]]
-[[ ! -e "$MOCK_ROOT/run/sendpower-api.service" && ! -e "$MOCK_ROOT/run/sendpower-worker.service" ]]
+[[ ! -e "$MOCK_ROOT/run/postline-api.service" && ! -e "$MOCK_ROOT/run/postline-worker.service" ]]
 
 setup public_install
 bash "$MOCK_ROOT/checkout/postline-1click.sh" --dashboard-host dashboard.example.com > "$MOCK_ROOT/output" 2>&1
-base="$MOCK_ROOT/opt/sendpower"
-config="$MOCK_ROOT/etc/sendpower"
+base="$MOCK_ROOT/opt/postline"
+config="$MOCK_ROOT/etc/postline"
 units="$MOCK_ROOT/etc/systemd/system"
 commands=$(< "$MOCK_ROOT/commands")
 [[ $(< "$MOCK_ROOT/output") == *'PostLineOs dashboard: https://dashboard.example.com'* ]]
 [[ $(< "$config/app.env") == *$'SAAS_LIVE_SENDING=false\nSAAS_PUBLIC_ORIGIN=https://dashboard.example.com\nSAAS_TRUST_LOOPBACK_PROXY=true' ]]
 [[ $(stat -c %a "$config/app.env") == 600 && $(stat -c %a "$config/dashboard.Caddyfile") == 600 ]]
-[[ $(< "$units/sendpower-api.service") == *'--host 127.0.0.1 --port 8000 --no-proxy-headers'* ]]
+[[ $(< "$units/postline-api.service") == *'--host 127.0.0.1 --port 8000 --no-proxy-headers'* ]]
 [[ $(< "$config/dashboard.Caddyfile") == *'reverse_proxy 127.0.0.1:8000'*'header_up X-Forwarded-For {remote_host}'*'header_up -Forwarded'* ]]
 [[ $(< "$units/postline-dashboard.service") == *'User=caddy'*'LoadCredential=Caddyfile:'*'NoNewPrivileges=yes'* ]]
-[[ "$commands" == *'seed-owner'*'systemctl restart sendpower-api.service'*'systemctl start postline-dashboard.service'*'https://dashboard.example.com/v1/ready'*'systemctl enable postline-dashboard.service'* ]]
+[[ "$commands" == *'seed-owner'*'systemctl restart postline-api.service'*'systemctl start postline-dashboard.service'*'https://dashboard.example.com/v1/ready'*'systemctl enable postline-dashboard.service'* ]]
 [[ "$commands" != *'-m saas.pilot'* ]]
 verify_seeded_owner
-! cmp -s -- "$config/owner-credentials" "$tmp/success/etc/sendpower/owner-credentials" || exit 1
+! cmp -s -- "$config/owner-credentials" "$tmp/success/etc/postline/owner-credentials" || exit 1
 cp -p -- "$config/app.env" "$MOCK_ROOT/public.env"
 : > "$MOCK_ROOT/commands"
 run_installer --upgrade --dashboard-host dashboard.example.com || { cat "$MOCK_ROOT/output"; exit 1; }
 cmp -- "$config/app.env" "$MOCK_ROOT/public.env"
 commands=$(< "$MOCK_ROOT/commands")
-[[ "$commands" != *'systemctl restart sendpower-api.service'* && "$commands" != *'caddy adapt'* ]]
+[[ "$commands" != *'systemctl restart postline-api.service'* && "$commands" != *'caddy adapt'* ]]
 
 setup_upgrade public_upgrade
-state="$MOCK_ROOT/var/lib/sendpower"
+state="$MOCK_ROOT/var/lib/postline"
 rm -- "$config/owner-credentials"
 cp -p -- "$state/saas.sqlite3" "$MOCK_ROOT/original.sqlite3"
 printf '%s\n' 'SAAS_SANDBOX_MONTHLY_LIMIT=123' >> "$config/app.env"
@@ -648,7 +648,7 @@ for blocker in dns port tls; do
     cmp -- "$config/app.env" "$MOCK_ROOT/private.env"
     [[ $(stat -c %a "$config/app.env") == 600 ]]
     [[ ! -e "$config/dashboard.Caddyfile" && ! -e "$units/postline-dashboard.service" && ! -e "$MOCK_ROOT/run/postline-dashboard.service" ]]
-    [[ -f "$MOCK_ROOT/run/sendpower-api.service" && -f "$MOCK_ROOT/run/sendpower-worker.service" ]]
+    [[ -f "$MOCK_ROOT/run/postline-api.service" && -f "$MOCK_ROOT/run/postline-worker.service" ]]
     [[ $(< "$MOCK_ROOT/commands") != *'-m saas.pilot'* ]]
 done
 

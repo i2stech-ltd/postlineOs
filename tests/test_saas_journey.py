@@ -47,7 +47,7 @@ class OwnerJourneyTests(unittest.TestCase):
             direct_recipients=(RECEIPT["recipient"],),
         )
         self.app = create_app(self.settings)
-        self.owner_id = create_local_owner(self.app.state.db, "SendPower", EMAIL, PASSWORD)
+        self.owner_id = create_local_owner(self.app.state.db, "PostLine OS", EMAIL, PASSWORD)
         self.owner = self.client()
         self.api = self.client()
         self.txt = self.enterContext(

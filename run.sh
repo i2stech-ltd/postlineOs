@@ -1,5 +1,5 @@
 #!/bin/bash
-# This script starts the main SendPower sending engine.
+# This script starts the main PostLine OS sending engine.
 # It should only be used after the initial setup with install.sh has been completed.
 
 set -e # Exit immediately if a command exits with a non-zero status.
@@ -12,7 +12,7 @@ cd "$SCRIPT_DIR"
 python3 engine/branding.py
 # --------------------------
 
-echo "[START] Initiating the SendPower Engine..."
+echo "[START] Initiating the PostLine OS Engine..."
 
 if [ ! -f "config.env" ]; then
     echo "[ERROR] config.env not found. Please run the first-time setup wizard first:"

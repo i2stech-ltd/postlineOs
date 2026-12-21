@@ -40,11 +40,11 @@ from engine.pilot_receipt import PilotReceiptError, check_mailbox, wait_for_rece
 
 from .config import _canonical_origin, normalize_domain, normalize_mailbox
 
-_BASE = Path("/opt/sendpower")
-_CONFIG = Path("/etc/sendpower")
+_BASE = Path("/opt/postline")
+_CONFIG = Path("/etc/postline")
 _SANDBOX = (
     b"SAAS_PUBLIC_ORIGIN=http://127.0.0.1:8000\n"
-    b"SAAS_DB_PATH=/var/lib/sendpower/saas.sqlite3\n"
+    b"SAAS_DB_PATH=/var/lib/postline/saas.sqlite3\n"
     b"SAAS_DELIVERY_TRANSPORT=postfix\n"
     b"SAAS_LIVE_SENDING=false\n"
 )
@@ -343,9 +343,9 @@ def _service_gid() -> int:
     import grp
 
     try:
-        return grp.getgrnam("sendpower").gr_gid
+        return grp.getgrnam("postline").gr_gid
     except KeyError:
-        raise PilotError("The managed sendpower service group is missing") from None
+        raise PilotError("The managed postline service group is missing") from None
 
 
 def _install_identity(
@@ -377,8 +377,8 @@ def _install_identity(
     _command(
         "/usr/bin/systemctl",
         "restart",
-        "sendpower-api.service",
-        "sendpower-worker.service",
+        "postline-api.service",
+        "postline-worker.service",
         timeout=45,
     )
     print(
@@ -451,7 +451,7 @@ def _write_mta(directory: Path, config: PilotConfig, mx: str, target: str) -> No
         f"""compatibility_level = 3.6
 queue_directory = {directory}/queue
 data_directory = {directory}/data
-syslog_name = sendpower-pilot
+syslog_name = postline-pilot
 myhostname = {config.ehlo}
 mydomain = {config.domain}
 myorigin = $mydomain
@@ -511,7 +511,7 @@ message_size_limit = 32768
 
 @contextmanager
 def _mta(config: PilotConfig, mx: str, target: str) -> Iterator[Path]:
-    with TemporaryDirectory(prefix="sendpower-pilot-", dir="/run") as tmp:
+    with TemporaryDirectory(prefix="postline-pilot-", dir="/run") as tmp:
         directory = Path(tmp)
         _write_mta(directory, config, mx, target)
         location = str(directory)

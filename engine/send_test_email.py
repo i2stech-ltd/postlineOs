@@ -25,10 +25,10 @@ def send_test_email(recipient_email: str):
 
         # The test email content.
         # We'll create a simple HTML body and the text body will be derived from it.
-        subject = env.get("TEST_SUBJECT_LINE", "SendPower Test: Your System is Live!")
+        subject = env.get("TEST_SUBJECT_LINE", "PostLine OS Test: Your System is Live!")
         html_body = (
             "<h1>Congratulations!</h1>"
-            '<p>This email was sent by your newly configured <b>SendPower</b> instance. '
+            '<p>This email was sent by your newly configured <b>PostLine OS</b> instance. '
             "The entire stack, from DKIM key generation to DNS provisioning and sending, has been successfully automated.</p>"
             "<p>You can now start your campaigns by running: <code>bash run.sh</code></p>"
             "<p><i>(This is a test message.)</i></p>"

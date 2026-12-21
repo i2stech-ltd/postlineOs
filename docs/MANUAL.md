@@ -1,6 +1,6 @@
-# SendPower Deployment Manual
+# PostLine OS Deployment Manual
 
-This manual provides the definitive step-by-step workflow for deploying the SendPower platform on a fresh server.
+This manual provides the definitive step-by-step workflow for deploying the PostLine OS platform on a fresh server.
 
 ## The "Zero-Click" Workflow
 

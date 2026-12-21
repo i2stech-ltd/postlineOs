@@ -3,9 +3,9 @@ set -Eeuo pipefail
 umask 077
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
 
-fail() { printf 'SendPower: %s\n' "$*" >&2; exit 1; }
+fail() { printf 'PostLine OS: %s\n' "$*" >&2; exit 1; }
 [[ $# == 3 || $# == 5 ]] || fail 'Usage: bash setup-bounce.sh BOUNCE_DOMAIN MX_HOST LOCAL_IPV4 [FULLCHAIN_PEM KEY_PEM]'
-[[ $EUID == 0 ]] || fail 'Run as root on the managed SendPower VPS.'
+[[ $EUID == 0 ]] || fail 'Run as root on the managed PostLine OS VPS.'
 domain=$1 mx=$2 ip=$3
 python3 -I - "$domain" "$mx" "$ip" <<'PY' || fail 'Use two distinct lowercase DNS names and one local IPv4 address.'
 import ipaddress
@@ -22,18 +22,18 @@ if domain == mx or not address.is_global or address.is_multicast:
     raise SystemExit(1)
 PY
 
-base=/opt/sendpower
-app_env=/etc/sendpower/app.env
-config=/etc/postfix-sendpower-bounce
-state=/var/lib/sendpower-bounce
-unit=sendpower-bounce.service
+base=/opt/postline
+app_env=/etc/postline/app.env
+config=/etc/postfix-postline-bounce
+state=/var/lib/postline-bounce
+unit=postline-bounce.service
 unit_path=/etc/systemd/system/$unit
-account=sendpower-bounce
+account=postline-bounce
 
-exec 9>/run/lock/sendpower-bootstrap.lock
-flock -n 9 || fail 'Another SendPower setup is running.'
+exec 9>/run/lock/postline-bootstrap.lock
+flock -n 9 || fail 'Another PostLine OS setup is running.'
 [[ -f "$base/.installed" && -f "$base/.postfix-sandbox" && ! -L "$app_env" && $(stat -c '%u:%a' "$app_env") == 0:600 ]] \
-    || fail 'A managed SendPower sandbox is required.'
+    || fail 'A managed PostLine OS sandbox is required.'
 [[ $(awk -F= '/^SAAS_LIVE_SENDING[[:space:]]*=/ {print $0}' "$app_env") == SAAS_LIVE_SENDING=false ]] \
     || fail 'Customer sending must remain disabled.'
 for default_unit in postfix.service postfix@.service; do
@@ -62,7 +62,7 @@ cleanup() {
     fi
     rm -r -- "$work"
     if (( result != 0 )); then
-        printf '%s\n' 'SendPower: Setup failed. Inspect the service journal and preserve any spool data before retrying.' >&2
+        printf '%s\n' 'PostLine OS: Setup failed. Inspect the service journal and preserve any spool data before retrying.' >&2
     fi
 }
 trap cleanup EXIT
@@ -98,7 +98,7 @@ printf '/^(bounce|postmaster)@%s$/ maildir/\n' "$escaped_domain" > "$work/mailbo
 printf '/^(bounce|postmaster)@%s$/ OK\n' "$escaped_domain" > "$work/recipients"
 cat > "$work/main.cf" <<EOF
 compatibility_level = 3.6
-syslog_name = postfix-sendpower-bounce
+syslog_name = postfix-postline-bounce
 queue_directory = $state/queue
 data_directory = $state/data
 multi_instance_directories =
@@ -171,7 +171,7 @@ for file in main.cf master.cf mailboxes recipients; do
 done
 cat > "$work/$unit" <<EOF
 [Unit]
-Description=SendPower receive-only bounce SMTP
+Description=PostLine OS receive-only bounce SMTP
 After=network-online.target
 Wants=network-online.target
 
@@ -239,7 +239,7 @@ with smtp:
     message["Message-ID"] = message_id
     message["From"] = f"postmaster@{domain}"
     message["To"] = recipient
-    message["Subject"] = "SendPower local bounce listener check"
+    message["Subject"] = "PostLine OS local bounce listener check"
     message.set_content("Synthetic local mail; no external delivery.")
     if smtp.rset()[0] != 250 or smtp.mail("")[0] != 250 or smtp.rcpt(recipient)[0] != 250:
         raise SystemExit("Could not open the local Maildir test transaction")

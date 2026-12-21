@@ -16,19 +16,19 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Python Version](https://img.shields.io/badge/python-3.8+-blue.svg)](https://www.python.org/downloads/)
-[![Contributions Welcome](https://img.shields.io/badge/contributions-welcome-brightgreen.svg?style=flat)](https://github.com/i2stech-ltd/sendpower/issues)
+[![Contributions Welcome](https://img.shields.io/badge/contributions-welcome-brightgreen.svg?style=flat)](https://github.com/i2stech-ltd/postline/issues)
 
 </div>
 
 ---
 
-**SENDPOWER** is not just a mail server. It is a sophisticated, self-configuring, and fully automated email sending system designed to achieve one goal: **guaranteeing your message hits the inbox.**
+**POSTLINE OS** is not just a mail server. It is a sophisticated, self-configuring, and fully automated email sending system designed to achieve one goal: **guaranteeing your message hits the inbox.**
 
 It combines a rock-solid, authenticated sending foundation with an adaptive layer, making it a powerful and accessible deliverability solution for developers, marketers, and businesses who demand full control over their email infrastructure.
 
-## Market Landscape: SENDPOWER vs. The World
+## Market Landscape: POSTLINE OS vs. The World
 
-| Feature                | **SENDPOWER**                                       | **SendGrid / Resend (SaaS)**                        | **PowerMTA (Self-Hosted)**                            |
+| Feature                | **POSTLINE OS**                                       | **SendGrid / Resend (SaaS)**                        | **PowerMTA (Self-Hosted)**                            |
 | ---------------------- | --------------------------------------------------- | --------------------------------------------------- | ----------------------------------------------------- |
 | **Cost Model**         | ✅ **Fixed (Cost of VPS)**                          | ❌ **Variable (Per Email/Month)**                   | ❌ **High Upfront License Cost**                        |
 | **Infrastructure**     | ✅ **Full Ownership & Control**                     | ❌ **Shared / Opaque**                              | ✅ **Full Ownership**                                   |
@@ -40,10 +40,10 @@ It combines a rock-solid, authenticated sending foundation with an adaptive laye
 
 ---
 
-## Who is SENDPOWER for?
+## Who is POSTLINE OS for?
 
 <details>
-<summary><strong>✅ You should use SENDPOWER if:</strong></summary>
+<summary><strong>✅ You should use POSTLINE OS if:</strong></summary>
 
 - You are a developer, marketer, or small business that wants to send a high volume of emails without paying per-email fees.
 - You want full control and transparency over your sending infrastructure.
@@ -52,7 +52,7 @@ It combines a rock-solid, authenticated sending foundation with an adaptive laye
 </details>
 
 <details>
-<summary><strong>❌ You might NOT need SENDPOWER if:</strong></summary>
+<summary><strong>❌ You might NOT need POSTLINE OS if:</strong></summary>
 
 - You send a very low volume of emails (a few hundred a month).
 - You have zero technical expertise and are not willing to manage a VPS.
@@ -76,8 +76,8 @@ Follow these simple steps to get your unstoppable email sending engine online on
 Log into your server and run the following command:
 
 ```bash
-git clone https://github.com/i2stech-ltd/sendpower.git
-cd sendpower
+git clone https://github.com/i2stech-ltd/postline.git
+cd postline
 ```
 
 ### Step 2: Run the Seamless Setup Wizard

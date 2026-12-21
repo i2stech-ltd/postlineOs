@@ -134,7 +134,7 @@ class EnterpriseConsoleTests(unittest.TestCase):
                 headers=CSRF,
                 json={
                     "name": "Ops events",
-                    "url": "https://hooks.example.test/sendpower",
+                    "url": "https://hooks.example.test/postline",
                     "events": ["key.created", "domain.verified"],
                 },
             ),

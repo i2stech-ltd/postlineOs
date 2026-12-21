@@ -6,13 +6,13 @@ export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
 fail() { printf 'PostLineOs: %s\n' "$*" >&2; exit 1; }
 
 owner_hint() {
-    printf '%s\n' 'Fresh-install dashboard credentials: /etc/sendpower/owner-credentials (open only in a private root SSH session).'
+    printf '%s\n' 'Fresh-install dashboard credentials: /etc/postline/owner-credentials (open only in a private root SSH session).'
     owner_recovery_hint
 }
 
 owner_recovery_hint() {
     printf '%s\n' 'To reset an existing owner password, run as root in an interactive SSH session on the VPS:' \
-        '  cd /opt/sendpower/app && runuser -u sendpower -- /opt/sendpower/app/.venv/bin/python -E -s -B -m saas.security --db /var/lib/sendpower/saas.sqlite3 reset-password'
+        '  cd /opt/postline/app && runuser -u postline -- /opt/postline/app/.venv/bin/python -E -s -B -m saas.security --db /var/lib/postline/saas.sqlite3 reset-password'
 }
 
 if [[ "${1:-}" == --help && $# == 1 ]]; then
@@ -67,14 +67,14 @@ esac
 exec </dev/null
 
 source_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-base=/opt/sendpower
-config=/etc/sendpower
-state=/var/lib/sendpower
+base=/opt/postline
+config=/etc/postline
+state=/var/lib/postline
 units=/etc/systemd/system
 app=$base/app
-owner=sendpower
-api=sendpower-api.service
-worker=sendpower-worker.service
+owner=postline
+api=postline-api.service
+worker=postline-worker.service
 
 run_pilot_if_requested() {
     if (( ${#pilot_args[@]} == 0 )); then
@@ -526,11 +526,11 @@ for file in "${files[@]}"; do
     [[ -f "$source_dir/$file" && ! -L "$source_dir/$file" ]] || fail "Missing regular runtime file: $file."
 done
 
-exec 9>/run/lock/sendpower-bootstrap.lock
+exec 9>/run/lock/postline-bootstrap.lock
 flock -n 9 || fail 'Another PostLineOs installation is running.'
 if [[ -e "$base" || -L "$base" ]]; then
     [[ -d "$base" && ! -L "$base" && -f "$base/.managed" && ! -L "$base/.managed" \
-        && $(stat -c '%u:%a' "$base") == 0:755 ]] || fail 'Refusing to overwrite /opt/sendpower.'
+        && $(stat -c '%u:%a' "$base") == 0:755 ]] || fail 'Refusing to overwrite /opt/postline.'
     if [[ -e "$base/.installed" || -L "$base/.installed" ]]; then
         [[ -f "$base/.installed" && ! -L "$base/.installed" ]] || fail 'Invalid managed installation marker.'
         if [[ "$upgrade" == true ]]; then
@@ -555,7 +555,7 @@ else
         [[ ! -e "$path" && ! -L "$path" ]] || fail "Existing configuration at $path; use a clean VPS."
     done
     if getent passwd "$owner" >/dev/null || getent group "$owner" >/dev/null; then
-        fail 'The sendpower user or group already exists.'
+        fail 'The postline user or group already exists.'
     fi
     for unit in "$api" "$worker" postfix.service postfix@.service; do
         if [[ -L "$units/$unit" ]] || systemctl cat "$unit" >/dev/null 2>&1; then
@@ -673,7 +673,7 @@ Group=$owner
 WorkingDirectory=$app
 EnvironmentFile=$env_file
 ExecStart=$app/.venv/bin/python -E -s -B -u -m $entry_point
-StateDirectory=sendpower
+StateDirectory=postline
 StateDirectoryMode=0700
 UMask=0077
 NoNewPrivileges=yes

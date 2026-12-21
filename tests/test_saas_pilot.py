@@ -608,8 +608,8 @@ class InstallIdentityTest(unittest.TestCase):
         self.command.assert_called_once_with(
             "/usr/bin/systemctl",
             "restart",
-            "sendpower-api.service",
-            "sendpower-worker.service",
+            "postline-api.service",
+            "postline-worker.service",
             timeout=45,
         )
         pilot._install_identity(self.config, self.key, self.digest)

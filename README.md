@@ -16,7 +16,7 @@
 
 ## 📬 Quick Overview
 
-POSTLINE OS is a **headless, sandbox-first email control plane** built on the existing SendPower engine foundation. It gives operators and agents a secure UI/API/CLI to manage domains, DNS bootstrap, workflows, AI-assisted drafting/preflight, webhooks, audit, and sandbox sending — with **live sending kept behind explicit operator and infrastructure gates**.
+POSTLINE OS is a **headless, sandbox-first email control plane** built on the existing PostLine OS engine foundation. It gives operators and agents a secure UI/API/CLI to manage domains, DNS bootstrap, workflows, AI-assisted drafting/preflight, webhooks, audit, and sandbox sending — with **live sending kept behind explicit operator and infrastructure gates**.
 
 POSTLINE OS distinguishes itself through **100% functional logic with zero stubs or placeholders** — every form makes real API calls to the FastAPI backend, verified through complete code review. The project implements a 5-phase deliverability intelligence roadmap (spam score → multi-tenant → warmup → postmaster → email verification) all the way to completion.
 
